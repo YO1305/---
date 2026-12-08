@@ -583,6 +583,7 @@ tr:last-child td { border-bottom:none; }
   border-color: #db2777;
   box-shadow: 0 8px 22px rgba(219, 39, 119, 0.22);
 }
+.badge.ozon-badge,
 .badge.yandex-badge {
   background: linear-gradient(135deg, #fde047 0%, #facc15 45%, #eab308 100%);
   color: #422006;
@@ -1463,6 +1464,7 @@ body.dark-mode .wms-ship-delete-btn:hover {
   background:rgba(236,72,153,.14);
   color:#db2777;
 }
+.wms-sku-badge--ozon,
 .wms-sku-badge--yandex{
   border-color:rgba(245,158,11,.6);
   background:rgba(245,158,11,.16);
@@ -1505,6 +1507,7 @@ body.dark-mode .wms-ship-delete-btn:hover {
   border-color:rgba(236,72,153,.45);
   background:linear-gradient(135deg, rgba(236,72,153,.10), rgba(236,72,153,.04));
 }
+.product-mp-sku-pill--ozon,
 .product-mp-sku-pill--yandex{
   border-color:rgba(245,158,11,.45);
   background:linear-gradient(135deg, rgba(245,158,11,.12), rgba(245,158,11,.04));
