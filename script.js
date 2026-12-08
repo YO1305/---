@@ -874,11 +874,13 @@ function productSearchMatchesQuery(p, qq) {
     p.uzum_barcode,
     p.wbSku,
     p.yandexSku,
+    p.ozonSku,
     p.uzum_sku,
     p.wb_nmid,
     p.wb_nm_id,
     p.nmid,
     p.yandex_sku,
+    p.ozon_sku,
     p.sku,
     p.code1c,
     p.sku_wb,
@@ -887,6 +889,7 @@ function productSearchMatchesQuery(p, qq) {
     p.calc?.mpSkuUzum,
     p.calc?.mpWbNmid,
     p.calc?.mpSkuYandex,
+    p.calc?.mpSkuOzon,
     p.design,
     p.calc?.productDesign
   ];
@@ -900,12 +903,25 @@ function syncCostFormHiddenSku() {
   const a = document.getElementById('productArticle1c')?.value.trim() || '';
   const u = document.getElementById('mpSkuUzum')?.value.trim() || '';
   const w = document.getElementById('mpWbNmid')?.value.trim() || '';
-  const y = document.getElementById('mpSkuYandex')?.value.trim() || '';
+  const y = readOzonSkuFromForm();
   el.value = a || u || w || y;
 }
 
 function getCurrentMarketplace() {
-  return String(realtimeState.selectedMarketplace || 'uzum');
+  const raw = String(realtimeState.selectedMarketplace || 'uzum');
+  return raw === 'yandex' ? 'ozon' : raw;
+}
+
+function getProductOzonSku(p) {
+  if (!p || typeof p !== 'object') return '';
+  const c = p.calc || {};
+  return String(
+    p.ozonSku ?? p.ozon_sku ?? p.yandexSku ?? p.yandex_sku ?? c.mpSkuOzon ?? c.mpSkuYandex ?? ''
+  ).trim();
+}
+
+function readOzonSkuFromForm() {
+  return String(document.getElementById('mpSkuOzon')?.value || document.getElementById('mpSkuYandex')?.value || '').trim();
 }
 
 function initUzumCostWarehouseListeners() {
@@ -929,10 +945,10 @@ function initUzumCostWarehouseListeners() {
   });
 }
 
-/** Вкладка «Себестоимость»: полная форма для Uzum и WB; для Yandex — заглушка. */
+/** Вкладка «Себестоимость»: полная форма для Uzum и WB; для Ozon — заглушка. */
 function applyCostTabMarketplaceLayout() {
   const mp = getCurrentMarketplace();
-  const yandexStub = mp === 'yandex';
+  const yandexStub = mp === 'ozon';
   const nonUz = mp !== 'uzum';
   document.querySelectorAll('.cost-uzum-only').forEach(el => el.classList.toggle('hidden', nonUz));
   document.querySelectorAll('.cost-uzum-storage-only').forEach(el => el.classList.toggle('hidden', nonUz));
@@ -991,8 +1007,8 @@ function updateMpContextHint() {
   const mp = getCurrentMarketplace();
   if (mp === 'wb') {
     el.innerHTML = 'Сейчас <strong>WB</strong>: калькуляция в сумах с пересчётом в ₽; юнит-экономика — в рублях по модели 2026. Во вкладке «Аналитика» — глубокая аналитика по еженедельной детализации WB (все суммы в сумах); «Поставки» — заглушка.';
-  } else if (mp === 'yandex') {
-    el.innerHTML = 'Сейчас <strong>Yandex</strong>: «Себестоимость» в разработке; «Аналитика» и «Поставки» — заглушка. Юнит — по модели Uzum.';
+  } else if (mp === 'ozon') {
+    el.innerHTML = 'Сейчас <strong>Ozon</strong>: «Себестоимость» в разработке; «Аналитика» и «Поставки» — заглушка. Юнит — по модели Uzum.';
   } else {
     el.innerHTML = '<strong>Uzum</strong>: блоки А–Г ниже; калькуляция товара — во вкладке «Себестоимость».';
   }
@@ -1050,10 +1066,10 @@ function getProductLabelSkuLines(product) {
   const lines = [];
   const wb = String(p.wbSku ?? p.wb_nmid ?? p.wb_nm_id ?? p.nmid ?? p.calc?.mpWbNmid ?? '').trim();
   const uz = String(p.uzumSku ?? p.uzum_sku ?? p.calc?.mpSkuUzum ?? '').trim();
-  const ya = String(p.yandexSku ?? p.yandex_sku ?? p.calc?.mpSkuYandex ?? '').trim();
+  const ya = getProductOzonSku(p);
   if (wb) lines.push({ label: 'SKU WB', value: wb });
   if (uz) lines.push({ label: 'SKU Uzum', value: uz });
-  if (ya) lines.push({ label: 'SKU Yandex', value: ya });
+  if (ya) lines.push({ label: 'SKU Ozon', value: ya });
   return lines;
 }
 
@@ -1663,7 +1679,7 @@ function calcBreakEven(base) {
 
 function renderProductCost() {
   applyCostTabMarketplaceLayout();
-  if (getCurrentMarketplace() === 'yandex') {
+  if (getCurrentMarketplace() === 'ozon') {
     renderUnit();
     return;
   }
@@ -1778,8 +1794,8 @@ function exportProductCostToExcel() {
     return;
   }
   const mp = getCurrentMarketplace();
-  if (mp === 'yandex') {
-    alert('Для Yandex выгрузка пока недоступна.');
+  if (mp === 'ozon') {
+    alert('Для Ozon выгрузка пока недоступна.');
     return;
   }
 
@@ -1798,7 +1814,7 @@ function exportProductCostToExcel() {
   const fabricUnitLabel = { m: 'метры', kg: 'килограммы', unit: 'усл. ед.' }[fabricUnit] || fabricUnit;
   const mpSkuUzum = String(document.getElementById('mpSkuUzum')?.value || '').trim();
   const mpWbNmid = String(document.getElementById('mpWbNmid')?.value || '').trim();
-  const mpSkuYandex = String(document.getElementById('mpSkuYandex')?.value || '').trim();
+  const mpSkuYandex = readOzonSkuFromForm();
 
   const costLineDefs = [
     { label: 'Пошив', amountId: 'sewingCost', modeId: 'sewingCostVatIncluded' },
@@ -1836,7 +1852,7 @@ function exportProductCostToExcel() {
   push(['Единица расхода ткани', fabricUnitLabel]);
   push(['SKU Uzum', mpSkuUzum]);
   push(['nmId WB', mpWbNmid]);
-  push(['SKU Yandex', mpSkuYandex]);
+  push(['SKU Ozon', mpSkuYandex]);
   push(['Ставка НДС по умолчанию, %', defaultVatRate]);
   push(['Дата выгрузки', new Date().toLocaleString('ru-RU')]);
   push([]);
@@ -3158,7 +3174,7 @@ wbUzRenderTariffsTable();
 
 [
   'productArticle1c', 'productCode1c', 'productStockQty', 'productDesign', 'productLink',
-  'mpSkuUzum', 'mpWbNmid', 'mpSkuYandex',
+  'mpSkuUzum', 'mpWbNmid', 'mpSkuYandex', 'mpSkuOzon',
   'fabricPrice', 'fabricConsumption', 'fabricUnit', 'fabricVatIncluded', 'fabricVatRate', 'sewingCost', 'packageCost',
   'zipperCost', 'elasticCost', 'polygraphyCost', 'stickersCost', 'promoPolygraphyCost', 'inboundLogisticsCost',
   'transportBoxCost', 'otherProductCost',
@@ -3383,7 +3399,7 @@ function buildProductFinancialSnapshot(product) {
 function normalizeWmsMarketplaceKey(mp) {
   const v = normalizeShipmentMarketplace({ marketplace: mp });
   if (v === 'Wildberries') return 'wb';
-  if (v === 'Yandex Market') return 'yandex';
+  if (v === 'Ozon' || v === 'Yandex Market') return 'ozon';
   return 'uzum';
 }
 
@@ -3395,9 +3411,9 @@ function getMarketplaceSkuForProduct(product, marketplaceKey) {
     const wb = String(p.wbSku ?? p.wb_nmid ?? p.wb_nm_id ?? p.nmid ?? c.mpWbNmid ?? '').trim();
     return { label: 'WB SKU', value: wb };
   }
-  if (key === 'yandex') {
-    const y = String(p.yandexSku ?? p.yandex_sku ?? c.mpSkuYandex ?? '').trim();
-    return { label: 'Yandex SKU', value: y };
+  if (key === 'ozon' || key === 'yandex') {
+    const y = getProductOzonSku(p);
+    return { label: 'Ozon SKU', value: y };
   }
   const u = String(p.uzumSku ?? p.uzum_sku ?? c.mpSkuUzum ?? '').trim();
   return { label: 'Uzum SKU', value: u };
@@ -3562,7 +3578,7 @@ function resolveCurrentUzumBarcode() {
 
 function snapshotCurrentProduct() {
   const mpGuard = getCurrentMarketplace();
-  if (mpGuard === 'yandex' && !wmsState.shipmentCalcEdit?.active) {
+  if (mpGuard === 'ozon' && !wmsState.shipmentCalcEdit?.active) {
     return null;
   }
   syncCostFormHiddenSku();
@@ -3570,7 +3586,7 @@ function snapshotCurrentProduct() {
   // Источник SKU: блок "Связки с маркетплейсами" (конкретные ID инпутов)
   const mpUz = document.getElementById('mpSkuUzum')?.value.trim() || '';
   const mpWb = document.getElementById('mpWbNmid')?.value.trim() || '';
-  const mpYa = document.getElementById('mpSkuYandex')?.value.trim() || '';
+  const mpYa = readOzonSkuFromForm();
   const productArticle1c = document.getElementById('productArticle1c').value.trim();
   const sku = productArticle1c || mpUz || mpWb || mpYa;
   const productCode1c = document.getElementById('productCode1c').value.trim();
@@ -3579,7 +3595,7 @@ function snapshotCurrentProduct() {
   const productDesign = (document.getElementById('productDesign')?.value || '').trim();
   const productLink = document.getElementById('productLink').value.trim();
   if (!sku) {
-    alert('Укажите артикул 1С или хотя бы один код в блоке «Связки с маркетплейсами» (Uzum, WB, Yandex).');
+    alert('Укажите артикул 1С или хотя бы один код в блоке «Связки с маркетплейсами» (Uzum, WB, Ozon).');
     return null;
   }
   if (!productCategory) {
@@ -3633,6 +3649,7 @@ function snapshotCurrentProduct() {
     mpSkuUzum: mpUz,
     mpWbNmid: mpWb,
     mpSkuYandex: mpYa,
+    mpSkuOzon: mpYa,
     uzumLengthCm: uzL,
     uzumWidthCm: uzW,
     uzumHeightCm: uzH,
@@ -3649,11 +3666,13 @@ function snapshotCurrentProduct() {
     // Явные поля для Firebase / UI (новая схема)
     uzumSku: mpUz,
     wbSku: mpWb,
+    ozonSku: mpYa,
     yandexSku: mpYa,
     uzum_barcode: resolveCurrentUzumBarcode(),
     // Легаси-поля (оставляем для обратной совместимости)
     uzum_sku: mpUz,
     wb_nmid: mpWb,
+    ozon_sku: mpYa,
     yandex_sku: mpYa,
     name: productArticle1c,
     article1c: productArticle1c,
@@ -3711,7 +3730,8 @@ const HISTORY_TOP_LABELS = {
   uzum_sku: 'SKU Uzum',
   uzum_barcode: 'Штрихкод Uzum',
   wb_nmid: 'nmId WB',
-  yandex_sku: 'SKU Yandex',
+  yandex_sku: 'SKU Ozon',
+  ozon_sku: 'SKU Ozon',
   name: 'Имя записи (легаси, как правило = артикул 1С)',
   article1c: 'Артикул 1С',
   code1c: 'Код 1С',
@@ -3770,7 +3790,8 @@ const HISTORY_CALC_LABELS = {
   productNewSkuDays: 'Калькуляция · Дней нового SKU',
   mpSkuUzum: 'Калькуляция · SKU Uzum',
   mpWbNmid: 'Калькуляция · nmId WB',
-  mpSkuYandex: 'Калькуляция · SKU Yandex',
+  mpSkuYandex: 'Калькуляция · SKU Ozon',
+  mpSkuOzon: 'Калькуляция · SKU Ozon',
   uzumLengthCm: 'Калькуляция · Uzum Длина, см',
   uzumWidthCm: 'Калькуляция · Uzum Ширина, см',
   uzumHeightCm: 'Калькуляция · Uzum Высота, см',
@@ -3858,7 +3879,8 @@ function resetCostCalculatorForm() {
     'mpSkuUzum',
     'mpUzumBarcode',
     'mpWbNmid',
-    'mpSkuYandex'
+    'mpSkuYandex',
+    'mpSkuOzon'
   ];
   textIds.forEach(id => {
     const el = document.getElementById(id);
@@ -4110,7 +4132,7 @@ function exportToDbFromCalculator() {
   const article1c = (document.getElementById('productArticle1c')?.value || '').trim();
   const mpUz = (document.getElementById('mpSkuUzum')?.value || '').trim();
   const mpWb = (document.getElementById('mpWbNmid')?.value || '').trim();
-  const mpYa = (document.getElementById('mpSkuYandex')?.value || '').trim();
+  const mpYa = readOzonSkuFromForm();
   if (!article1c && !mpUz && !mpWb && !mpYa) {
     alert('Укажите артикул 1С или хотя бы один код в блоке «Связки с маркетплейсами».');
     return;
@@ -4211,12 +4233,12 @@ function loadProductIntoCalculator(product, preserveTab=false, options = {}) {
   });
   const mpU = document.getElementById('mpSkuUzum');
   const mpW = document.getElementById('mpWbNmid');
-  const mpY = document.getElementById('mpSkuYandex');
+  const mpY = document.getElementById('mpSkuOzon') || document.getElementById('mpSkuYandex');
   if (mpU) mpU.value = String(product.uzumSku ?? product.uzum_sku ?? c.mpSkuUzum ?? '').trim();
   const mpBc = document.getElementById('mpUzumBarcode');
   if (mpBc) mpBc.value = normalizeUzumBarcode(product.uzum_barcode);
   if (mpW) mpW.value = String(product.wbSku ?? product.wb_nmid ?? c.mpWbNmid ?? '').trim();
-  if (mpY) mpY.value = String(product.yandexSku ?? product.yandex_sku ?? c.mpSkuYandex ?? '').trim();
+  if (mpY) mpY.value = getProductOzonSku(product);
   const uzl = c.uzumLengthCm != null ? n(c.uzumLengthCm) : n(product.length) / 10;
   const uzw = c.uzumWidthCm != null ? n(c.uzumWidthCm) : n(product.width) / 10;
   const uzh = c.uzumHeightCm != null ? n(c.uzumHeightCm) : n(product.height) / 10;
@@ -4313,6 +4335,8 @@ function duplicateProductInDb(recordId) {
   clone.nmid = '';
   clone.yandexSku = '';
   clone.yandex_sku = '';
+  clone.ozonSku = '';
+  clone.ozon_sku = '';
   if (clone.calc && typeof clone.calc === 'object') {
     clone.calc = {
       ...clone.calc,
@@ -4320,7 +4344,8 @@ function duplicateProductInDb(recordId) {
       productStockQty: 0,
       mpSkuUzum: '',
       mpWbNmid: '',
-      mpSkuYandex: ''
+      mpSkuYandex: '',
+      mpSkuOzon: ''
     };
   }
 
@@ -4974,7 +4999,7 @@ function renderProducts(filteredArray) {
     const uzumSku = String(p.uzumSku ?? p.uzum_sku ?? p.calc?.mpSkuUzum ?? '').trim();
     const uzumBarcode = normalizeUzumBarcode(p.uzum_barcode);
     const wbSku = String(p.wbSku ?? p.wb_nmid ?? p.wb_nm_id ?? p.nmid ?? p.calc?.mpWbNmid ?? '').trim();
-    const yandexSku = String(p.yandexSku ?? p.yandex_sku ?? p.calc?.mpSkuYandex ?? '').trim();
+    const yandexSku = getProductOzonSku(p);
     const design = String(p.design ?? p.calc?.productDesign ?? '').trim();
     const category = extractProductCategory(p);
     const monthShip = recordId ? (shippedMonthByRid.get(String(recordId)) || 0) : 0;
@@ -5064,11 +5089,11 @@ function renderProducts(filteredArray) {
             </div>
           ` : ''}
           ${yandexSku ? `
-            <div class="product-mp-sku-pill product-mp-sku-pill--yandex">
-              <span class="k">Yandex SKU</span>
+            <div class="product-mp-sku-pill product-mp-sku-pill--ozon">
+              <span class="k">Ozon SKU</span>
               <div class="product-mp-sku-valrow">
                 <span class="v">${escapeHtml(yandexSku)}</span>
-                ${productCopyBtnHtml(yandexSku, 'Yandex SKU')}
+                ${productCopyBtnHtml(yandexSku, 'Ozon SKU')}
               </div>
             </div>
           ` : ''}
@@ -5176,7 +5201,7 @@ async function exportProductsDbToExcelDirect() {
     'SKU Uzum (uzumSku)',
     'Штрихкод Uzum (uzum_barcode)',
     'SKU Wildberries (wbSku)',
-    'SKU Яндекс (yandexSku)',
+    'SKU Ozon (ozonSku)',
     'Себестоимость, сум',
     'Остаток шт',
     'Категория',
@@ -5193,7 +5218,7 @@ async function exportProductsDbToExcelDirect() {
     const uz = String(p.uzumSku ?? p.uzum_sku ?? p.calc?.mpSkuUzum ?? '').trim();
     const uzBc = normalizeUzumBarcode(p.uzum_barcode);
     const wb = String(p.wbSku ?? p.wb_nmid ?? p.wb_nm_id ?? p.nmid ?? p.calc?.mpWbNmid ?? '').trim();
-    const ya = String(p.yandexSku ?? p.yandex_sku ?? p.calc?.mpSkuYandex ?? '').trim();
+    const ya = getProductOzonSku(p);
     const costUzs = Math.round(productCostPriceUzs(p) * 100) / 100;
     const stockQty = intOrZero(p.stockQty);
     const category = String(p?.category ?? '').trim(); // выгружаем как есть; если пусто — пусто
@@ -5260,7 +5285,7 @@ async function exportProductsDeficitToExcel() {
     'SKU Uzum (uzumSku)',
     'Штрихкод Uzum (uzum_barcode)',
     'SKU Wildberries (wbSku)',
-    'SKU Яндекс (yandexSku)',
+    'SKU Ozon (ozonSku)',
     'Себестоимость, сум',
     'Упущенная выгода, сум',
     'Остаток шт',
@@ -5277,7 +5302,7 @@ async function exportProductsDeficitToExcel() {
     const uz = String(p.uzumSku ?? p.uzum_sku ?? p.calc?.mpSkuUzum ?? '').trim();
     const uzBc = normalizeUzumBarcode(p.uzum_barcode);
     const wbSku = String(p.wbSku ?? p.wb_nmid ?? p.wb_nm_id ?? p.nmid ?? p.calc?.mpWbNmid ?? '').trim();
-    const ya = String(p.yandexSku ?? p.yandex_sku ?? p.calc?.mpSkuYandex ?? '').trim();
+    const ya = getProductOzonSku(p);
     const costUzs = Math.round(productCostPriceUzs(p) * 100) / 100;
     // Упущенная выгода: минимальная оценка на базе себестоимости (без цены продажи).
     const missed = costUzs;
@@ -5337,7 +5362,7 @@ function buildProductsImportTemplateWorkbook() {
     'SKU Uzum (uzumSku)',
     'Штрихкод Uzum (uzum_barcode)',
     'SKU Wildberries (wbSku)',
-    'SKU Яндекс (yandexSku)',
+    'SKU Ozon (ozonSku)',
     'Себестоимость, сум',
     'Остаток шт',
     'Категория',
@@ -5481,7 +5506,18 @@ async function importProductsFromXlsxFile(file) {
     ));
     const uzumBarcode = normalizeUzumBarcode(uzumBarcodeRaw);
     const wbSku = stripLeadingApostrophe(pickCell(row, headerIdx, 'SKU Wildberries (wbSku)', 'SKU Wildberries', 'wbSku', 'wb_nmid', 'nmId WB'));
-    const yandexSku = stripLeadingApostrophe(pickCell(row, headerIdx, 'SKU Яндекс (yandexSku)', 'SKU Яндекс', 'yandexSku', 'yandex_sku'));
+    const yandexSku = stripLeadingApostrophe(pickCell(
+      row,
+      headerIdx,
+      'SKU Ozon (ozonSku)',
+      'SKU Ozon',
+      'ozonSku',
+      'ozon_sku',
+      'SKU Яндекс (yandexSku)',
+      'SKU Яндекс',
+      'yandexSku',
+      'yandex_sku'
+    ));
     const costUzs = numOrZero(pickCell(
       row,
       headerIdx,
@@ -5514,9 +5550,11 @@ async function importProductsFromXlsxFile(file) {
         uzumSku: String(uzumSku ?? '').trim(),
         wbSku: String(wbSku ?? '').trim(),
         yandexSku: String(yandexSku ?? '').trim(),
+        ozonSku: String(yandexSku ?? '').trim(),
         uzum_sku: String(uzumSku ?? '').trim(),
         wb_nmid: String(wbSku ?? '').trim(),
         yandex_sku: String(yandexSku ?? '').trim(),
+        ozon_sku: String(yandexSku ?? '').trim(),
         stockQty,
         updatedAt: now
       };
@@ -5553,10 +5591,12 @@ async function importProductsFromXlsxFile(file) {
         uzumSku: String(uzumSku ?? '').trim(),
         wbSku: String(wbSku ?? '').trim(),
         yandexSku: String(yandexSku ?? '').trim(),
+        ozonSku: String(yandexSku ?? '').trim(),
         uzum_barcode: uzumBarcode,
         uzum_sku: String(uzumSku ?? '').trim(),
         wb_nmid: String(wbSku ?? '').trim(),
         yandex_sku: String(yandexSku ?? '').trim(),
+        ozon_sku: String(yandexSku ?? '').trim(),
         stockQty,
         updatedAt: now,
         changeHistory: []
@@ -5604,7 +5644,7 @@ function readShipmentsSafe() {
   return Array.isArray(arr) ? arr : [];
 }
 
-const WMS_MARKETPLACE_OPTIONS = ['Uzum Market', 'Wildberries', 'Yandex Market'];
+const WMS_MARKETPLACE_OPTIONS = ['Uzum Market', 'Wildberries', 'Ozon'];
 
 function getWmsMarketplaceFromUi() {
   const el = document.getElementById('wmsMarketplace');
@@ -5632,8 +5672,9 @@ function normalizeSkuKey(sku) {
 
 /** Для старых поставок без поля marketplace. */
 function normalizeShipmentMarketplace(sh) {
-  const v = sh?.marketplace;
-  if (v && WMS_MARKETPLACE_OPTIONS.includes(String(v).trim())) return String(v).trim();
+  const v = String(sh?.marketplace || '').trim();
+  if (v === 'Yandex Market' || v === 'yandex' || v === 'Ozon') return 'Ozon';
+  if (v && WMS_MARKETPLACE_OPTIONS.includes(v)) return v;
   return 'Uzum Market';
 }
 
@@ -5642,7 +5683,8 @@ function marketplaceToNakladnayaRecipient(mp) {
   const map = {
     'Uzum Market': 'UZUM MARKET',
     Wildberries: 'WILDBERRIES',
-    'Yandex Market': 'YANDEX MARKET'
+    Ozon: 'OZON',
+    'Yandex Market': 'OZON'
   };
   const key = normalizeShipmentMarketplace({ marketplace: mp });
   return map[key] || String(mp || '').toUpperCase();
@@ -5862,7 +5904,7 @@ function getShipmentLineBreakdown(line, fromDraft) {
 
 const COST_CALC_BACKUP_IDS = [
   'sku', 'productArticle1c', 'productCode1c', 'productStockQty', 'productDesign', 'productLink',
-  'mpSkuUzum', 'mpUzumBarcode', 'mpWbNmid', 'mpSkuYandex', 'costRubUzRate',
+  'mpSkuUzum', 'mpUzumBarcode', 'mpWbNmid', 'mpSkuYandex', 'mpSkuOzon', 'costRubUzRate',
   'fabricPrice', 'fabricConsumption', 'fabricUnit', 'fabricVatIncluded', 'fabricVatRate',
   'sewingCost', 'packageCost', 'zipperCost', 'elasticCost', 'polygraphyCost', 'stickersCost',
   'promoPolygraphyCost', 'inboundLogisticsCost', 'transportBoxCost', 'otherProductCost',
@@ -6665,11 +6707,11 @@ function renderWmsProductPickList(q) {
     const badgeClass =
       mpKey === 'wb' ? 'wms-sku-badge wms-sku-badge--wb'
       : mpKey === 'uzum' ? 'wms-sku-badge wms-sku-badge--uzum'
-      : mpKey === 'yandex' ? 'wms-sku-badge wms-sku-badge--yandex'
+      : mpKey === 'ozon' ? 'wms-sku-badge wms-sku-badge--ozon'
       : 'wms-sku-badge';
     const badgeText =
       mpKey === 'wb' ? 'WB'
-      : mpKey === 'yandex' ? 'Yandex'
+      : mpKey === 'ozon' ? 'Ozon'
       : 'Uzum';
     row.innerHTML = `
       <div class="sku wms-pick-article">${escapeHtml(a1 || title)}</div>
@@ -7336,6 +7378,7 @@ function renderWmsHistory() {
         <button type="button" class="btn-secondary btn-download-finance" data-wms-finance-xlsx="${escapeAttr(String(sh.id))}">Скачать Финансовый отчет (Excel)</button>
         <button type="button" class="btn-primary" data-wms-xlsx="${escapeAttr(String(sh.id))}">Скачать поставку (Excel)</button>
         <button type="button" class="btn-secondary" data-wms-1c-xlsx="${escapeAttr(String(sh.id))}">Скачать расходную для 1С</button>
+        ${normalizeShipmentMarketplace(sh) === 'Uzum Market' ? `<button type="button" class="btn-primary" data-wms-uzum-autosupply="${escapeAttr(String(sh.id))}">Накладные скачать</button>` : ''}
         ${normalizeShipmentMarketplace(sh) === 'Uzum Market' ? `<button type="button" class="btn-secondary" data-wms-uzum-invoices-zip="${escapeAttr(String(sh.id))}">Скачать накладные Uzum</button>` : ''}
         <button type="button" class="wms-ship-delete-btn" data-wms-delete-shipment="${escapeAttr(String(sh.id))}" title="Удалить поставку" aria-label="Удалить поставку"><span class="wms-del-icon" aria-hidden="true">🗑</span>Удалить</button>
       </div>
@@ -7399,6 +7442,11 @@ function renderWmsHistory() {
       exportWmsShipmentTo1cXlsx(Number(id) || id);
     });
   });
+  host.querySelectorAll('[data-wms-uzum-autosupply]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      void exportUzumAutoSupplyXlsx(btn.getAttribute('data-wms-uzum-autosupply'));
+    });
+  });
   host.querySelectorAll('[data-wms-uzum-invoices-zip]').forEach(btn => {
     btn.addEventListener('click', () => {
       void exportUzumInvoicesZip(btn.getAttribute('data-wms-uzum-invoices-zip'));
@@ -7449,8 +7497,12 @@ function resolveShipmentLineProduct(it) {
       p.uzum_sku,
       p.wbSku,
       p.wb_nmid,
-      p.yandexSku,
-      p.yandex_sku
+    p.yandexSku,
+    p.yandex_sku,
+    p.ozonSku,
+    p.ozon_sku,
+      p.ozonSku,
+      p.ozon_sku
     ].map((v) => String(v || '').trim()).filter(Boolean);
     return keys.includes(sku);
   }) || null;
@@ -7494,6 +7546,14 @@ function getShipmentLineUzumBarcode(it) {
   return p ? normalizeUzumBarcode(p.uzum_barcode) : '';
 }
 
+function getShipmentLineUzumSku(it) {
+  const p = resolveShipmentLineProduct(it);
+  const fromP = p ? String(p.uzumSku ?? p.uzum_sku ?? p.calc?.mpSkuUzum ?? '').trim() : '';
+  if (fromP) return fromP;
+  const fs = it?.financialSnapshot || {};
+  return String(fs.uzumSku ?? fs.uzum_sku ?? it?.sku ?? fs.sku ?? '').trim();
+}
+
 function ensureExcelJsReady() {
   if (typeof window === 'undefined' || typeof window.ExcelJS === 'undefined') {
     throw new Error('ExcelJS не загрузился. Проверьте подключение exceljs.min.js.');
@@ -7525,6 +7585,92 @@ function collectShipmentBoxesForExport(sh) {
   const flat = Array.isArray(sh?.items) ? sh.items : [];
   if (!flat.length) return [];
   return [{ box: { items: flat }, index: 1 }];
+}
+
+function collectUzumAutoSupplyRows(sh) {
+  const map = new Map();
+  collectShipmentBoxesForExport(sh).forEach(({ box }) => {
+    const perBox = new Map();
+    (box.items || []).forEach((it) => {
+      const sku = getShipmentLineUzumSku(it);
+      const qty = Math.max(0, Math.floor(Number(it?.qty ?? it?.quantity ?? 0)));
+      if (!sku || !qty) return;
+      perBox.set(sku, (perBox.get(sku) || 0) + qty);
+    });
+    perBox.forEach((qty, sku) => {
+      const key = `${sku}\t${qty}`;
+      const prev = map.get(key) || { sku, boxes: 0, pcs: qty };
+      prev.boxes += 1;
+      map.set(key, prev);
+    });
+  });
+  return Array.from(map.values()).sort((a, b) => String(a.sku).localeCompare(String(b.sku), 'ru'));
+}
+
+const UZUM_AUTO_SUPPLY_TEMPLATE_URL = 'assets/uzum-auto-supply-template.xlsx';
+let uzumAutoSupplyTemplateBufferCache = null;
+
+function loadUzumAutoSupplyTemplateFromEmbeddedBase64() {
+  const embedded = (typeof window !== 'undefined' && window.UZUM_AUTO_SUPPLY_TEMPLATE_BASE64)
+    ? String(window.UZUM_AUTO_SUPPLY_TEMPLATE_BASE64).trim()
+    : '';
+  if (!embedded) return null;
+  return base64ToArrayBuffer(embedded);
+}
+
+async function loadUzumAutoSupplyTemplateBuffer() {
+  if (uzumAutoSupplyTemplateBufferCache) return uzumAutoSupplyTemplateBufferCache;
+  const embeddedBuffer = loadUzumAutoSupplyTemplateFromEmbeddedBase64();
+  if (embeddedBuffer) {
+    uzumAutoSupplyTemplateBufferCache = embeddedBuffer;
+    return uzumAutoSupplyTemplateBufferCache;
+  }
+  const resp = await fetch(UZUM_AUTO_SUPPLY_TEMPLATE_URL, { cache: 'no-store' });
+  if (!resp.ok) throw new Error('Не найден шаблон assets/uzum-auto-supply-template.xlsx');
+  uzumAutoSupplyTemplateBufferCache = await resp.arrayBuffer();
+  return uzumAutoSupplyTemplateBufferCache;
+}
+
+/** Excel в формате шаблона авто-поставок Uzum: SKU / коробки / штук в коробке. */
+async function exportUzumAutoSupplyXlsx(shipmentId) {
+  const sh = readShipmentsSafe().find((s) => String(s.id) === String(shipmentId));
+  if (!sh) return;
+  if (normalizeShipmentMarketplace(sh) !== 'Uzum Market') {
+    alert('Накладные в формате авто-поставок доступны только для Uzum Market.');
+    return;
+  }
+  const rows = collectUzumAutoSupplyRows(sh);
+  if (!rows.length) {
+    alert('В поставке нет строк с SKU Uzum. Проверьте связку SKU Uzum у товаров.');
+    return;
+  }
+  try {
+    ensureExcelJsReady();
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(cloneArrayBuffer(await loadUzumAutoSupplyTemplateBuffer()));
+    const sheet = workbook.worksheets.find((ws) => String(ws.name || '').toLowerCase().includes('поставк'))
+      || workbook.worksheets[0];
+    if (!sheet) throw new Error('В шаблоне нет листа «Поставки».');
+    const startRow = 2;
+    const clearTo = Math.max(sheet.rowCount || 0, startRow + rows.length + 5, 20);
+    for (let r = startRow; r <= clearTo; r += 1) {
+      [1, 2, 3, 4].forEach((c) => { sheet.getRow(r).getCell(c).value = null; });
+    }
+    rows.forEach((row, i) => {
+      const excelRow = sheet.getRow(startRow + i);
+      excelRow.getCell(1).value = row.sku;
+      excelRow.getCell(2).value = row.boxes;
+      excelRow.getCell(3).value = row.pcs;
+      excelRow.getCell(4).value = { formula: `B${startRow + i}*C${startRow + i}` };
+    });
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const sid = String(sh.id ?? shipmentId).trim() || 'shipment';
+    triggerBlobDownload(blob, `Uzum_Накладные_авто-поставки_${sid}.xlsx`);
+  } catch (e) {
+    console.error('exportUzumAutoSupplyXlsx', e);
+    alert(e?.message || 'Не удалось сформировать накладные Uzum по шаблону.');
+  }
 }
 
 const UZUM_INVOICE_TEMPLATE_URL = 'assets/uzum-invoice-template.xlsx';
@@ -7870,7 +8016,8 @@ function exportWmsShipmentToXlsx(shipmentId) {
     const map = {
       'Uzum Market': 'Узум маркет',
       Wildberries: 'Вайлдберриз',
-      'Yandex Market': 'Яндекс маркет'
+      Ozon: 'Ozon',
+      'Yandex Market': 'Ozon'
     };
     return map[mp] || mp;
   })();
@@ -10688,7 +10835,7 @@ function findAnalyticsProductBySku(localProducts, skuRaw) {
     const uz = String(p.uzum_sku ?? '').trim();
     const sk = String(p.sku ?? '').trim();
     const wb = String(p.wb_nmid ?? '').trim();
-    const ya = String(p.yandex_sku ?? '').trim();
+    const ya = getProductOzonSku(p);
     return a1 === s || uz === s || sk === s || wb === s || ya === s;
   });
 }
