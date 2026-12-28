@@ -1,19 +1,24 @@
 /**
- * Раздел «Автоответ» на отзывы Wildberries.
- * Не связан со ScaleUp. Ключи WB/Gemini только на сервере.
+ * Раздел «Автоответ» на отзывы Wildberries. v2.
+ * Ключи WB/Gemini только на сервере. testMode по умолчанию включён.
  */
 (function () {
   'use strict';
 
   const SECRET_KEY = 'yo_autoreply_secret';
-  const COL_FEEDBACKS = 'wb_feedbacks';
   const DOC_INBOX = 'autoreply_inbox';
   const DOC_TEMPLATES = 'autoreply_templates';
   const DOC_STOPWORDS = 'autoreply_stopwords';
   const DOC_CONFIG = 'autoreply_config';
+  const DOC_KNOWLEDGE = 'autoreply_knowledge';
+  const COL_ITEMS = 'autoreply_items';
+  const COL_PRODUCTS = 'autoreply_products';
+  const COL_EXAMPLES = 'autoreply_examples';
   const MAX_BATCH = 100;
   const WB_GAP_MS = 1100;
   const WB_RETRY = 3;
+  const ANALYZE_GAP_MS = 6500;
+  const SIGN_RU = 'Команда BAHMAL HOME';
 
   const DEFAULT_STOP_WORDS = [
     'брак', 'бракован', 'дыр', 'порван', 'разошл', 'шов', 'швы', 'нитк', 'торчат', 'линя', 'полинял', 'выцвет',
@@ -26,28 +31,42 @@
 
   const DEFAULT_TEMPLATES = {
     5: [
-      'Благодарим Вас за высокую оценку! Рады, что выбрали BAHMAL HOME. Пусть наш текстиль дарит Вам уют каждый день.\nКоманда BAHMAL HOME',
-      'Спасибо Вам за 5 звёзд! Нам приятно, что BAHMAL HOME оказался Вам по вкусу. Пусть дома будет тепло и уютно.\nКоманда BAHMAL HOME',
-      'Благодарим за доверие и высокую оценку. Рады быть частью Вашего дома.\nКоманда BAHMAL HOME'
+      'Благодарим Вас за высокую оценку. Рады, что выбрали BAHMAL HOME. Пусть дома будет уютно.',
+      'Спасибо за пять звёзд. Приятно знать, что покупка Вас порадовала.',
+      'Спасибо за доверие и высокую оценку. Рады быть частью Вашего дома.'
     ],
     4: [
-      'Спасибо Вам за оценку! Нам важно Ваше мнение, и мы стараемся становиться лучше.\nКоманда BAHMAL HOME',
-      'Благодарим Вас за отзыв и 4 звезды. Ценим, что выбрали BAHMAL HOME, и продолжаем работать над качеством.\nКоманда BAHMAL HOME',
-      'Спасибо за Вашу оценку. Рады, что товар Вам пригодился, и будем рады видеть Вас снова.\nКоманда BAHMAL HOME'
+      'Спасибо за хорошую оценку. Рады, что в целом покупка Вам понравилась.',
+      'Благодарим Вас за оценку. Продолжаем работать над качеством каждой детали.',
+      'Спасибо, что выбрали BAHMAL HOME и оценили покупку.'
     ],
     3: [
-      'Благодарим Вас за оценку. Будем признательны, если расскажете подробнее, что нам стоит улучшить.\nКоманда BAHMAL HOME',
-      'Спасибо, что уделили время оценке. Нам важно понять, чем мы можем стать лучше для Вас.\nКоманда BAHMAL HOME',
-      'Благодарим за обратную связь. Если будет минута — напишите, что ожидали увидеть иначе.\nКоманда BAHMAL HOME'
+      'Спасибо за оценку. Жаль, что покупка понравилась Вам не полностью. Будем работать над качеством.',
+      'Благодарим за честную оценку. Нам есть над чем работать, и мы это учтём.',
+      'Спасибо, что оценили покупку. Нам важно, чтобы текстиль радовал полностью.'
     ],
     1: [
-      'Нам жаль, что товар не оправдал Ваших ожиданий. Пожалуйста, напишите нам в чат с продавцом, что именно не понравилось, и мы обязательно разберёмся.\nКоманда BAHMAL HOME',
-      'Сожалеем, что опыт оказался не таким, как Вы ждали. Напишите, пожалуйста, в чат с продавцом — разберём ситуацию.\nКоманда BAHMAL HOME',
-      'Благодарим за оценку. Нам жаль разочарования. Опишите проблему в чате с продавцом, и мы займёмся ей.\nКоманда BAHMAL HOME'
+      'Жаль, что покупка Вас разочаровала. Если с товаром что-то не так, заявку на возврат можно оформить в личном кабинете Wildberries.',
+      'Нам жаль, что товар не оправдал ожиданий. Если Вы заметили недостаток, возврат можно оформить в личном кабинете Wildberries.',
+      'Спасибо за честную оценку. Жаль, что покупка не подошла. Заявку на возврат можно оформить в личном кабинете Wildberries.'
     ]
   };
 
-  const UZ_WORDS = ['rahmat', 'juda', 'yaxshi', "zo'r", 'zor', 'sifat', 'rahmatlar', 'yoqdi', 'yaxshimisiz'];
+  const DEFAULT_KNOWLEDGE = [
+    { id: 'shrink_hot', topic: 'shrinkage', approved: true, when: 'Покупатель сам написал температуру выше 40 градусов', say: 'При высокой температуре хлопковое волокно сильно сжимается, поэтому изделие садится. Рекомендуем стирку до 40 градусов.', dont: 'Не упрекать. Не обещать, что размер вернётся.' },
+    { id: 'shrink_ok', topic: 'shrinkage', approved: true, when: 'Стирал при 40 градусах и ниже, а изделие село', say: 'Так быть не должно. Признать проблему, извиниться, возврат через личный кабинет. cause = product_defect.', dont: 'Не объяснять уходом.' },
+    { id: 'shrink_unknown', topic: 'shrinkage', approved: true, when: 'Село, но температура не указана', say: 'Посочувствовать, сказать о рекомендации до 40 градусов как о справке, указать возврат. cause = unknown.', dont: 'Не утверждать, что стирали горячей водой.' },
+    { id: 'cotton_specks', topic: 'specks', approved: false, fabrics: 'только эко/неотбелённый хлопок', when: 'Мелкие тёмные или бежевые точки на неотбелённом хлопке', say: 'Это частицы хлопковой коробочки, признак неотбелённого натурального хлопка. На прочность не влияют.', dont: 'Не применять к отбелённой и набивной ткани: там точки это возможный брак.' },
+    { id: 'wrinkles', topic: 'wrinkles', approved: false, when: 'Мнётся изделие из 100% хлопка', say: 'Натуральный хлопок мнётся сильнее тканей с синтетикой. Помогает не пересушивать и гладить слегка влажным.', dont: 'Не говорить, что не мнётся.' },
+    { id: 'stiff_new', topic: 'stiff', approved: false, when: 'Новая ткань жёсткая, ещё не стирали', say: 'После первых стирок хлопок обычно становится мягче.', dont: 'Не обещать, если уже стирали несколько раз.' },
+    { id: 'smell_new', topic: 'smell', approved: false, when: 'Лёгкий запах новой ткани, до стирки', say: 'Рекомендуем выстирать до первого использования и просушить на воздухе.', dont: 'Резкий, химический запах или запах плесени: needs_human.' },
+    { id: 'color_hot', topic: 'color_bleed', approved: false, when: 'Покупатель сам написал про стирку выше 40 градусов, отбеливатель или стирку с вещами другого цвета', say: 'Для цветного хлопка: до 40 градусов, без отбеливателя, отдельно от вещей другого цвета.', dont: 'Если стирали правильно, это product_defect.' },
+    { id: 'color_screen', topic: 'color_mismatch', approved: false, when: 'Оттенок немного отличается от фото', say: 'Оттенок на экране может немного отличаться из-за настроек экрана и освещения.', dont: 'Пришёл совсем другой цвет или рисунок: order_mistake.' },
+    { id: 'thin_fabric', topic: 'thin', approved: false, when: 'Кажется тонким', say: 'Назвать ткань и плотность из facts, объяснить, что она лёгкая и дышит.', dont: 'Нет плотности в facts: добавить в missing_facts.' },
+    { id: 'threads_trim', topic: 'threads', approved: false, when: 'Одна-две незакреплённые нитки, шов цел', say: 'Признать недочёт отделки. Нитку можно аккуратно срезать, шов это не ослабит.', dont: 'Шов расходится: topic seam, product_defect.' }
+  ];
+
+  const STRATEGY_LABEL = { expert: 'Как специалист', care: 'Извиниться и помочь', short: 'Коротко', thanks: 'Благодарность' };
 
   let _busy = false;
   let _cache = [];
@@ -58,7 +77,15 @@
   let _filterDateTo = '';
   let _stopWords = DEFAULT_STOP_WORDS.slice();
   let _templates = JSON.parse(JSON.stringify(DEFAULT_TEMPLATES));
+  let _storedTemplates = null;
   let _testMode = true;
+  let _knowledge = DEFAULT_KNOWLEDGE.map((x) => Object.assign({}, x));
+  let _passports = {};
+  let _examples = [];
+  let _inbox = null;
+  let _skipUntil = {};
+  let _limitedStreak = {};
+  let _runSkip = [];
 
   function esc(s) {
     return String(s ?? '')
@@ -89,11 +116,15 @@
   }
 
   function combinedReviewText(fb) {
-    return [fb.text, fb.pros, fb.cons].map((x) => String(x || '')).join(' \n ');
+    return [fb.text, fb.pros, fb.cons, ...(fb.bables || [])].map((x) => String(x || '')).join(' \n ');
   }
 
   function isBlankReview(fb) {
-    return !String(fb.text || '').trim() && !String(fb.pros || '').trim() && !String(fb.cons || '').trim();
+    return !String(fb.text || '').trim()
+      && !String(fb.pros || '').trim()
+      && !String(fb.cons || '').trim()
+      && !(fb.bables && fb.bables.length)
+      && !(fb.photoLinks && fb.photoLinks.length);
   }
 
   function isPendingRow(r) {
@@ -104,7 +135,16 @@
   }
 
   function isSentRow(r) {
-    return r && r.status === 'answered' && !isPendingRow(r);
+    return r && (r.status === 'answered' || r.status === 'rejected') && !isPendingRow(r);
+  }
+
+  function isChooseRow(r) {
+    return r && (r.status === 'choose' || r.status === 'manual');
+  }
+
+  function hasDraft(stored) {
+    if (!stored) return false;
+    return stored.status === 'pending' || stored.status === 'choose' || stored.status === 'answered' || isPendingRow(stored);
   }
 
   function readFiltersFromDom() {
@@ -146,19 +186,6 @@
     return true;
   }
 
-  function detectLang(text) {
-    const raw = String(text || '').trim();
-    if (!raw) return 'ru';
-    const lower = raw.toLowerCase();
-    if (/[ўқғҳ]/i.test(raw)) return 'uz_cyrl';
-    if (/[а-яё]/i.test(raw)) return 'ru';
-    const hasUzMark = /o[ʻ'’`]|g[ʻ'’`]|o'|g'/.test(lower);
-    const hasUzWord = UZ_WORDS.some((w) => lower.includes(w));
-    if (/[a-z]/i.test(raw) && (hasUzMark || hasUzWord)) return 'uz_latn';
-    if (/[a-z]/i.test(raw)) return 'en';
-    return 'other';
-  }
-
   function matchStopWords(text, words) {
     const hay = String(text || '').toLowerCase();
     if (!hay.trim()) return [];
@@ -169,6 +196,17 @@
     });
   }
 
+  function highlightStops(text) {
+    const raw = String(text || '');
+    if (!raw) return '<span class="muted">только оценка</span>';
+    let html = esc(raw);
+    matchStopWords(raw, _stopWords).forEach((w) => {
+      const re = new RegExp('(' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
+      html = html.replace(re, '<mark class="ar-stop">$1</mark>');
+    });
+    return html;
+  }
+
   function pickTemplate(templates, rating) {
     const key = Number(rating) <= 2 ? 1 : Number(rating) >= 5 ? 5 : Number(rating);
     const arr = (templates && templates[key]) || DEFAULT_TEMPLATES[key] || DEFAULT_TEMPLATES[5];
@@ -176,13 +214,10 @@
     return arr[Math.floor(Math.random() * arr.length)];
   }
 
-  function validateReply(text) {
+  function withSign(text) {
     const t = String(text || '').trim();
-    if (t.length < 20 || t.length > 1000) return 'Длина ответа должна быть 20–1000 символов.';
-    if (!/команда bahmal home|bahmal home jamoasi/i.test(t)) return 'Нет подписи BAHMAL HOME.';
-    if (/\d/.test(t) && /(сум|руб|%|so['ʻm]|сумм)/i.test(t)) return 'В ответе есть цена/процент.';
-    if (/https?:\/\/|www\.|t\.me\/|@\w+/i.test(t)) return 'В ответе есть ссылка или контакт.';
-    return '';
+    if (/команда bahmal home|bahmal home jamoasi|bahmal home жамоаси|bahmal home team/i.test(t.split('\n').pop() || '')) return t;
+    return `${t}\n${SIGN_RU}`;
   }
 
   function findProductByNmId(nmId) {
@@ -200,8 +235,18 @@
     return id ? `https://www.wildberries.ru/catalog/${encodeURIComponent(id)}/detail.aspx` : '';
   }
 
+  function photoList(raw) {
+    const src = raw.photoLinks || raw.photos || raw.photo || [];
+    if (!Array.isArray(src)) return [];
+    return src.map((p) => {
+      if (typeof p === 'string') return { fullSize: p, miniSize: p };
+      return { fullSize: p.fullSize || p.full_size || p.url || '', miniSize: p.miniSize || p.mini_size || p.preview || p.fullSize || '' };
+    }).filter((p) => p.fullSize || p.miniSize);
+  }
+
   function normalizeFeedback(raw) {
     const details = raw.productDetails || {};
+    const bables = raw.bables || raw.tags || [];
     return {
       id: String(raw.id || ''),
       nmId: String(details.nmId || raw.nmId || ''),
@@ -212,7 +257,14 @@
       cons: String(raw.cons || ''),
       userName: String(raw.userName || raw.userNameDisplay || ''),
       createdDate: raw.createdDate || raw.createdDt || '',
-      answered: !!(raw.answer && (raw.answer.text || raw.isAnswered))
+      answered: !!(raw.answer && (raw.answer.text || raw.isAnswered || raw.answer.state)),
+      answerState: raw.answer ? String(raw.answer.state || raw.answer.status || '') : '',
+      answerText: raw.answer ? String(raw.answer.text || '') : '',
+      bables: Array.isArray(bables) ? bables.map(String) : [],
+      photoLinks: photoList(raw),
+      matchingSize: String(raw.matchingSize || raw.sizeMatch || ''),
+      color: String(details.color || raw.color || ''),
+      orderStatus: String(raw.orderStatus || raw.status || '')
     };
   }
 
@@ -232,7 +284,7 @@
       json = { error: text.slice(0, 200) };
     }
     if (!res.ok) {
-      const err = new Error(json?.error || `HTTP ${res.status}`);
+      const err = new Error(json?.message || json?.error || `HTTP ${res.status}`);
       err.status = res.status;
       err.body = json;
       throw err;
@@ -265,12 +317,6 @@
     }
     throw last;
   }
-
-  async function aiReply(payload) {
-    return apiJson('/api/ai-reply', { method: 'POST', body: JSON.stringify(payload) });
-  }
-
-  let _inbox = null;
 
   function settingsDoc(id) {
     return dbRef().collection('system').doc(id);
@@ -328,36 +374,111 @@
     } catch (_) { /* quota */ }
   }
 
+  async function migrateInboxIfNeeded() {
+    if (!dbRef()) return;
+    try {
+      const flag = localStorage.getItem('yo_ar_migrated_v2');
+      const snap = await settingsDoc(DOC_INBOX).get();
+      const items = snap.exists && snap.data()?.items && typeof snap.data().items === 'object' ? snap.data().items : {};
+      const keys = Object.keys(items);
+      if (!keys.length) {
+        localStorage.setItem('yo_ar_migrated_v2', '1');
+        return;
+      }
+      const col = dbRef().collection(COL_ITEMS);
+      const existing = await col.limit(5).get();
+      if (flag === '1' && !existing.empty) return;
+      let copied = 0;
+      for (const k of keys) {
+        const row = items[k];
+        const id = safeFbKey(row?.id || k);
+        if (!id) continue;
+        const doc = col.doc(id);
+        const has = await doc.get();
+        if (has.exists) continue;
+        await doc.set(sanitizePayload(Object.assign({ id }, row)), { merge: true });
+        copied += 1;
+      }
+      console.log('autoreply migrate inbox', { source: keys.length, copied });
+      localStorage.setItem('yo_ar_migrated_v2', '1');
+    } catch (e) {
+      console.warn('autoreply migrate', e);
+    }
+  }
+
   async function loadInboxMap() {
     const local = readLocalInbox();
     let remote = {};
     try {
-      const snap = await settingsDoc(DOC_INBOX).get();
-      const data = snap.exists ? snap.data() || {} : {};
-      if (data.items && typeof data.items === 'object' && !Array.isArray(data.items)) remote = data.items;
+      await migrateInboxIfNeeded();
+      const snap = await dbRef().collection(COL_ITEMS).get();
+      snap.forEach((d) => {
+        remote[d.id] = Object.assign({ id: d.id }, d.data() || {});
+      });
     } catch (e) {
-      console.warn('autoreply inbox remote', e);
+      console.warn('autoreply items remote', e);
+      try {
+        const snap = await settingsDoc(DOC_INBOX).get();
+        const data = snap.exists ? snap.data() || {} : {};
+        if (data.items && typeof data.items === 'object' && !Array.isArray(data.items)) remote = data.items;
+      } catch (e2) {
+        console.warn('autoreply inbox fallback', e2);
+      }
     }
     _inbox = Object.assign({}, remote, local, _inbox && typeof _inbox === 'object' ? _inbox : {});
     writeLocalInbox();
     return _inbox;
   }
 
+  async function loadPassports() {
+    _passports = {};
+    if (!dbRef()) return;
+    try {
+      const snap = await dbRef().collection(COL_PRODUCTS).get();
+      snap.forEach((d) => {
+        _passports[d.id] = d.data() || {};
+      });
+    } catch (e) {
+      console.warn('autoreply products', e);
+    }
+  }
+
+  async function loadExamples() {
+    _examples = [];
+    if (!dbRef()) return;
+    try {
+      const snap = await dbRef().collection(COL_EXAMPLES).limit(80).get();
+      snap.forEach((d) => _examples.push(Object.assign({ id: d.id }, d.data() || {})));
+    } catch (e) {
+      console.warn('autoreply examples', e);
+    }
+  }
+
   async function loadSettings() {
     try {
-      const [tSnap, sSnap, cSnap] = await Promise.all([
+      const [tSnap, sSnap, cSnap, kSnap] = await Promise.all([
         settingsDoc(DOC_TEMPLATES).get(),
         settingsDoc(DOC_STOPWORDS).get(),
-        settingsDoc(DOC_CONFIG).get()
+        settingsDoc(DOC_CONFIG).get(),
+        settingsDoc(DOC_KNOWLEDGE).get()
       ]);
       if (tSnap.exists) {
         const data = tSnap.data() || {};
-        _templates = {
-          5: Array.isArray(data[5]) && data[5].length ? data[5] : DEFAULT_TEMPLATES[5],
-          4: Array.isArray(data[4]) && data[4].length ? data[4] : DEFAULT_TEMPLATES[4],
-          3: Array.isArray(data[3]) && data[3].length ? data[3] : DEFAULT_TEMPLATES[3],
-          1: Array.isArray(data[1]) && data[1].length ? data[1] : DEFAULT_TEMPLATES[1]
+        _storedTemplates = {
+          5: Array.isArray(data[5]) ? data[5] : [],
+          4: Array.isArray(data[4]) ? data[4] : [],
+          3: Array.isArray(data[3]) ? data[3] : [],
+          1: Array.isArray(data[1]) ? data[1] : []
         };
+        _templates = {
+          5: _storedTemplates[5].length ? _storedTemplates[5] : DEFAULT_TEMPLATES[5],
+          4: _storedTemplates[4].length ? _storedTemplates[4] : DEFAULT_TEMPLATES[4],
+          3: _storedTemplates[3].length ? _storedTemplates[3] : DEFAULT_TEMPLATES[3],
+          1: _storedTemplates[1].length ? _storedTemplates[1] : DEFAULT_TEMPLATES[1]
+        };
+      } else {
+        _storedTemplates = null;
+        _templates = JSON.parse(JSON.stringify(DEFAULT_TEMPLATES));
       }
       if (sSnap.exists && Array.isArray(sSnap.data()?.words) && sSnap.data().words.length) {
         _stopWords = sSnap.data().words.map(String);
@@ -366,20 +487,27 @@
       }
       if (cSnap.exists && typeof cSnap.data()?.testMode === 'boolean') {
         _testMode = cSnap.data().testMode;
+      } else {
+        _testMode = true;
+      }
+      if (kSnap.exists && Array.isArray(kSnap.data()?.items) && kSnap.data().items.length) {
+        _knowledge = kSnap.data().items;
+      } else {
+        _knowledge = DEFAULT_KNOWLEDGE.map((x) => Object.assign({}, x));
+        try {
+          await settingsDoc(DOC_KNOWLEDGE).set({ items: _knowledge }, { merge: true });
+        } catch (_) { /* first write may fail until rules deploy */ }
       }
     } catch (e) {
       console.warn('autoreply settings', e);
     }
+    await Promise.all([loadPassports(), loadExamples()]);
   }
 
   async function saveTemplates(next) {
     _templates = next;
-    await settingsDoc(DOC_TEMPLATES).set({
-      5: next[5],
-      4: next[4],
-      3: next[3],
-      1: next[1]
-    }, { merge: true });
+    _storedTemplates = next;
+    await settingsDoc(DOC_TEMPLATES).set({ 5: next[5], 4: next[4], 3: next[3], 1: next[1] }, { merge: true });
   }
 
   async function saveStopWords(words) {
@@ -390,6 +518,11 @@
   async function saveTestMode(on) {
     _testMode = !!on;
     await settingsDoc(DOC_CONFIG).set({ testMode: _testMode }, { merge: true });
+  }
+
+  async function saveKnowledge(items) {
+    _knowledge = items;
+    await settingsDoc(DOC_KNOWLEDGE).set({ items }, { merge: true });
   }
 
   async function getStored(id) {
@@ -410,17 +543,22 @@
     if (!id) return;
     if (!dbRef()) throw new Error('Firestore недоступен.');
     const key = safeFbKey(id);
-    const payload = sanitizePayload(Object.assign({ id, _kind: 'wb_feedback' }, doc));
+    const prev = (_inbox && _inbox[key]) || {};
+    const payload = sanitizePayload(Object.assign({ id, _kind: 'wb_feedback' }, prev, doc));
     if (!_inbox) {
-      try {
-        await loadInboxMap();
-      } catch {
-        _inbox = {};
-      }
+      try { await loadInboxMap(); } catch { _inbox = {}; }
     }
     _inbox[key] = payload;
     writeLocalInbox();
-    await settingsDoc(DOC_INBOX).set({ items: _inbox }, { merge: true });
+    try {
+      await dbRef().collection(COL_ITEMS).doc(key).set(payload, { merge: true });
+    } catch (e) {
+      console.warn('autoreply item write', e);
+      await settingsDoc(DOC_INBOX).set({ items: _inbox }, { merge: true });
+    }
+    const ix = _cache.findIndex((r) => String(r.id) === String(id));
+    if (ix >= 0) _cache[ix] = Object.assign({}, _cache[ix], payload);
+    else _cache.push(payload);
   }
 
   function rowsFromInbox() {
@@ -439,9 +577,7 @@
       _inbox = _inbox || {};
     }
     const byId = new Map();
-    keep.forEach((r) => {
-      if (r && r.id) byId.set(String(r.id), r);
-    });
+    keep.forEach((r) => { if (r && r.id) byId.set(String(r.id), r); });
     rowsFromInbox().forEach((r) => {
       if (r && r.id) byId.set(String(r.id), Object.assign({}, byId.get(String(r.id)) || {}, r));
     });
@@ -449,47 +585,118 @@
     _cache.sort((a, b) => String(b.createdDate || '').localeCompare(String(a.createdDate || '')));
   }
 
-  async function refreshUnansweredCount() {
-    const json = await wbGet('api/v1/feedbacks/count-unanswered');
-    const n = json?.data?.countUnanswered ?? json?.countUnanswered ?? json?.data ?? null;
-    _unanswered = Number(n);
-    if (!Number.isFinite(_unanswered)) _unanswered = null;
-    return _unanswered;
+  function compactFacts(facts) {
+    if (!facts || typeof facts !== 'object') return {};
+    const out = {};
+    Object.keys(facts).forEach((k) => {
+      if (k === 'override' || k === 'characteristics' || k === 'rawUpdatedAt') return;
+      const v = facts[k];
+      if (v == null || v === '') return;
+      if (Array.isArray(v) && !v.length) return;
+      out[k] = v;
+    });
+    return out;
   }
 
-  function setProgress(cur, total, extra) {
-    const el = document.getElementById('arProgress');
-    if (!el) return;
-    const bits = [];
-    if (total) bits.push(`${cur} / ${total}`);
-    if (extra) bits.push(extra);
-    el.textContent = bits.join(' · ') || '';
+  function buildFacts(nmId) {
+    const id = String(nmId || '').trim();
+    const passport = _passports[id] || {};
+    const yo = findProductByNmId(id);
+    const fromYo = yo ? {
+      article1c: String(yo.article1c || yo.name || '').trim() || null,
+      category: String(yo.category || '').trim() || null,
+      design: String(yo.design || yo.calc?.productDesign || '').trim() || null,
+      fabric: String(yo.fabric || yo.calc?.fabric || '').trim() || null,
+      composition: String(yo.composition || yo.calc?.composition || '').trim() || null
+    } : {};
+    const merged = Object.assign({}, fromYo, passport, passport.override || {}, { nmId: id ? Number(id) || id : null });
+    return compactFacts(merged);
   }
 
-  function setCountLabel() {
-    const el = document.getElementById('arUnansweredCount');
-    if (!el) return;
-    if (_unanswered == null) el.textContent = 'Неотвеченных на WB: —';
-    else el.textContent = `Неотвеченных на WB: ${_unanswered}`;
+  function recentOpenings() {
+    return _cache
+      .filter(isSentRow)
+      .sort((a, b) => String(b.answeredAt || '').localeCompare(String(a.answeredAt || '')))
+      .slice(0, 15)
+      .map((r) => String(r.reply || '').split('\n')[0].slice(0, 80))
+      .filter(Boolean);
   }
 
-  function productContext(nmId) {
-    const p = findProductByNmId(nmId);
-    if (!p) return { name: '', category: '', design: '' };
+  function pickExamples(fb) {
+    const langHint = /[ўқғҳ]/i.test(combinedReviewText(fb)) ? 'uz_cyrl'
+      : /[а-яё]/i.test(combinedReviewText(fb)) ? 'ru'
+        : /[a-z]/i.test(combinedReviewText(fb)) ? 'uz_latn' : 'ru';
+    const same = _examples.filter((e) => String(e.lang || '') === langHint);
+    const pool = (same.length ? same : _examples).slice(0, 4);
+    return pool.map((e) => ({ topic: e.topic, lang: e.lang, rating: e.rating, review: e.review, reply: e.reply }));
+  }
+
+  function currentSkip() {
+    const now = Date.now();
+    const skip = _runSkip.slice();
+    Object.keys(_skipUntil).forEach((id) => {
+      if (_skipUntil[id] > now) skip.push(id);
+    });
+    return [...new Set(skip)];
+  }
+
+  function noteLimited(ids) {
+    (ids || []).forEach((id) => {
+      _skipUntil[id] = Date.now() + 60000;
+      _limitedStreak[id] = (_limitedStreak[id] || 0) + 1;
+      if (_limitedStreak[id] >= 3 && !_runSkip.includes(id)) _runSkip.push(id);
+    });
+  }
+
+  async function aiAnalyze(payload) {
+    return apiJson('/api/ai-reply', {
+      method: 'POST',
+      body: JSON.stringify(Object.assign({ action: 'analyze' }, payload))
+    });
+  }
+
+  async function aiValidate(text) {
+    return apiJson('/api/ai-reply', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'validate', text })
+    });
+  }
+
+  async function fetchFeedbackById(id) {
+    try {
+      const json = await wbGet('api/v1/feedback', { id: String(id) });
+      const raw = json?.data || json?.feedback || json;
+      return normalizeFeedback(raw);
+    } catch (e) {
+      console.warn('autoreply get feedback', e);
+      return null;
+    }
+  }
+
+  function fieldsFromOut(out) {
+    const a = out.analysis || {};
     return {
-      name: String(p.article1c || p.name || '').trim(),
-      category: String(p.category || '').trim(),
-      design: String(p.design || p.calc?.productDesign || '').trim()
+      variants: out.variants || [],
+      recommended: out.recommended,
+      reasons: out.reasons || [],
+      issues: a.issues || [],
+      summaryRu: a.summary_ru || '',
+      confidence: a.confidence,
+      model: out.model || '',
+      aiReply: out,
+      lang: a.lang || '',
+      sentiment: a.sentiment || '',
+      source: 'ai'
     };
   }
 
-  async function processOne(fb, testMode) {
+  async function processOne(fb, extra = {}) {
     const stored = await getStored(fb.id);
-    if (fb.answered || isSentRow(stored)) {
+    if (fb.answered || (stored && (stored.status === 'answered' || isSentRow(stored)))) {
       return { status: 'skipped', reason: 'уже отвечен' };
     }
-    if (isPendingRow(stored)) {
-      return { status: 'skipped', reason: 'уже на проверке' };
+    if (!extra.force && stored && hasDraft(stored) && stored.status !== 'error' && stored.status !== 'manual') {
+      return { status: 'skipped', reason: 'уже в черновиках' };
     }
 
     const nowIso = new Date().toISOString();
@@ -502,103 +709,141 @@
       pros: fb.pros,
       cons: fb.cons,
       userName: fb.userName,
-      createdDate: fb.createdDate || nowIso
+      createdDate: fb.createdDate || nowIso,
+      bables: fb.bables || [],
+      photoLinks: fb.photoLinks || [],
+      matchingSize: fb.matchingSize || '',
+      color: fb.color || '',
+      orderStatus: fb.orderStatus || '',
+      hint: extra.hint || stored?.hint || ''
     };
 
     if (isBlankReview(fb)) {
-      const reply = pickTemplate(_templates, fb.rating);
-      const bad = validateReply(reply);
-      if (bad) {
-        const row = Object.assign({}, base, { status: 'error', error: bad, source: 'template', reply });
+      const reply = withSign(pickTemplate(_templates, fb.rating));
+      const check = await aiValidate(reply);
+      if (!check.ok) {
+        const row = Object.assign({}, base, { status: 'error', error: (check.errors || []).join('; '), source: 'template', reply });
         await upsertFeedback(row);
         return row;
       }
-      if (!testMode) await wbAnswerWithRetry(fb.id, reply);
+      const decision = _testMode ? 'pending' : 'auto';
+      if (decision === 'auto') await sendToWb(fb.id, reply, { editedByHuman: false });
       const row = Object.assign({}, base, {
-        lang: 'ru',
-        sentiment: fb.rating >= 4 ? 'positive' : fb.rating === 3 ? 'neutral' : 'negative',
-        complaintTypes: [],
-        status: testMode ? 'pending' : 'answered',
+        status: decision === 'auto' ? 'answered' : 'pending',
         reply,
-        answeredAt: testMode ? '' : nowIso,
-        error: '',
-        sentToWb: !testMode,
-        source: 'template'
+        source: 'template',
+        sentToWb: decision === 'auto',
+        answeredAt: decision === 'auto' ? nowIso : '',
+        error: ''
       });
       await upsertFeedback(row);
       return row;
     }
 
-    const hits = matchStopWords(combinedReviewText(fb), _stopWords);
-    if (hits.length) {
-      const row = Object.assign({}, base, {
-        status: 'manual',
-        complaintTypes: ['фильтр: ' + hits.slice(0, 6).join(', ')],
-        lang: detectLang(combinedReviewText(fb)),
-        sentiment: 'negative',
-        reply: '',
-        source: 'ai'
-      });
-      await upsertFeedback(row);
-      return row;
-    }
-
-    const yo = productContext(fb.nmId);
-    const ai = await aiReply({
-      rating: fb.rating,
-      userName: fb.userName,
-      productName: yo.name || fb.productName,
-      category: yo.category,
-      design: yo.design,
-      text: fb.text,
-      pros: fb.pros,
-      cons: fb.cons
+    const facts = buildFacts(fb.nmId);
+    const out = await aiAnalyze({
+      review: {
+        id: fb.id,
+        rating: fb.rating,
+        text: fb.text,
+        pros: fb.pros,
+        cons: fb.cons,
+        bables: fb.bables || [],
+        photoLinks: fb.photoLinks || [],
+        matchingSize: fb.matchingSize,
+        color: fb.color,
+        orderStatus: fb.orderStatus,
+        userName: fb.userName,
+        productName: facts.article1c || fb.productName
+      },
+      facts,
+      knowledge: _knowledge,
+      examples: pickExamples(fb),
+      recentOpenings: recentOpenings(),
+      hint: extra.hint || '',
+      config: { testMode: _testMode },
+      skip: currentSkip()
     });
+    noteLimited(out.limited);
+    const extraFields = fieldsFromOut(out);
+    const best = (out.variants || [])[out.recommended] || (out.variants || [])[0];
 
-    const lang = ai.lang && ai.lang !== 'other' ? ai.lang : detectLang(combinedReviewText(fb));
-    if (ai.has_complaint) {
-      const row = Object.assign({}, base, {
-        lang,
-        sentiment: ai.sentiment || 'negative',
-        complaintTypes: ai.complaint_types || ['другое'],
-        status: 'manual',
+    if (out.decision === 'choose') {
+      const row = Object.assign({}, base, extraFields, {
+        status: 'choose',
         reply: '',
-        source: 'ai'
+        error: '',
+        sentToWb: false
       });
       await upsertFeedback(row);
       return row;
     }
 
-    const reply = String(ai.reply || '').trim();
-    const bad = validateReply(reply);
-    if (bad) {
-      const row = Object.assign({}, base, {
-        lang,
-        sentiment: ai.sentiment || 'neutral',
-        complaintTypes: [],
-        status: 'error',
-        reply,
-        error: bad,
-        source: 'ai'
-      });
-      await upsertFeedback(row);
-      return row;
-    }
-
-    if (!testMode) await wbAnswerWithRetry(fb.id, reply);
-    const row = Object.assign({}, base, {
-      lang,
-      sentiment: ai.sentiment || 'positive',
-      complaintTypes: [],
-      status: testMode ? 'pending' : 'answered',
+    const reply = best?.reply || '';
+    if (out.decision === 'auto') await sendToWb(fb.id, reply, { editedByHuman: false, chosenStrategy: best?.strategy, analysis: out.analysis, fb });
+    const row = Object.assign({}, base, extraFields, {
+      status: out.decision === 'auto' ? 'answered' : 'pending',
       reply,
-      answeredAt: testMode ? '' : nowIso,
-      error: '',
-      sentToWb: !testMode,
-      source: 'ai'
+      chosenStrategy: best?.strategy || '',
+      sentToWb: out.decision === 'auto',
+      answeredAt: out.decision === 'auto' ? nowIso : '',
+      error: ''
     });
     await upsertFeedback(row);
     return row;
+  }
+
+  async function sendToWb(id, text, meta = {}) {
+    const live = await fetchFeedbackById(id);
+    if (live && (live.answered || live.answerText)) {
+      await upsertFeedback({ id, status: 'answered', sentToWb: true, reply: live.answerText || text, error: '' });
+      return { skipped: true };
+    }
+    const check = await aiValidate(text);
+    if (!check.ok) throw new Error('Проверка не пройдена: ' + (check.errors || []).join('; '));
+    await wbAnswerWithRetry(id, text);
+    if (meta.editedByHuman || meta.chosenStrategy) {
+      try {
+        const row = _cache.find((r) => r.id === id) || {};
+        await dbRef().collection(COL_EXAMPLES).add(sanitizePayload({
+          topic: (row.issues && row.issues[0] && row.issues[0].topic) || 'other',
+          lang: row.lang || 'ru',
+          rating: row.rating,
+          review: combinedReviewText(row),
+          reply: text,
+          createdAt: new Date().toISOString()
+        }));
+      } catch (e) {
+        console.warn('autoreply example', e);
+      }
+    }
+    return { ok: true };
+  }
+
+  async function refreshRejected() {
+    try {
+      const from = String(Math.floor((Date.now() - 7 * 24 * 3600 * 1000) / 1000));
+      const json = await wbGet('api/v1/feedbacks', { isAnswered: 'true', take: '100', skip: '0', order: 'dateDesc', dateFrom: from });
+      const rawList = json?.data?.feedbacks || json?.data || json?.feedbacks || [];
+      const states = {};
+      (Array.isArray(rawList) ? rawList : []).forEach((raw) => {
+        const fb = normalizeFeedback(raw);
+        const st = fb.answerState || 'unknown';
+        states[st] = (states[st] || 0) + 1;
+        if (/reject|decline|fail|error|отклон/i.test(st)) {
+          void upsertFeedback({
+            id: fb.id,
+            status: 'rejected',
+            error: 'WB: ' + st,
+            reply: fb.answerText,
+            sentToWb: true
+          });
+        }
+      });
+      console.log('autoreply answer.state (7 дней)', states);
+    } catch (e) {
+      console.warn('autoreply rejected scan', e);
+    }
   }
 
   async function fetchUnansweredForRun() {
@@ -609,12 +854,7 @@
     const maxScan = 1000;
     let scanned = 0;
     while (out.length < MAX_BATCH && skip < maxScan) {
-      const query = {
-        isAnswered: 'false',
-        take: String(take),
-        skip: String(skip),
-        order: 'dateAsc'
-      };
+      const query = { isAnswered: 'false', take: String(take), skip: String(skip), order: 'dateAsc' };
       const fromUnix = dateToUnix(_filterDateFrom, false);
       const toUnix = dateToUnix(_filterDateTo, true);
       if (fromUnix) query.dateFrom = fromUnix;
@@ -642,11 +882,13 @@
       return;
     }
     _busy = true;
+    _runSkip = [];
     const btn = document.getElementById('arRunBtn');
     if (btn) btn.disabled = true;
-    const summary = { loaded: 0, answered: 0, manual: 0, errors: 0, skipped: 0, more: false, testMode: _testMode };
+    const summary = { loaded: 0, answered: 0, choose: 0, errors: 0, skipped: 0, more: false, testMode: _testMode };
     try {
       await loadSettings();
+      await refreshRejected();
       readFiltersFromDom();
       const fetched = await fetchUnansweredForRun();
       const list = fetched.list;
@@ -655,19 +897,18 @@
       if (list.length >= MAX_BATCH) summary.more = true;
 
       for (let i = 0; i < list.length; i += 1) {
-        setProgress(i + 1, list.length, _testMode ? 'тестовый режим — в WB не отправляем' : 'отправка в WB');
+        setProgress(i + 1, list.length, _testMode ? 'тестовый режим — в WB не отправляем' : 'обработка');
         try {
-          const result = await processOne(list[i], _testMode);
-          if (result && result.id) {
-            const ix = _cache.findIndex((r) => r.id === result.id);
-            if (ix >= 0) _cache[ix] = Object.assign({}, _cache[ix], result);
-            else _cache.push(result);
-          }
+          const result = await processOne(list[i]);
           if (result.status === 'answered' || result.status === 'pending') summary.answered += 1;
-          else if (result.status === 'manual') summary.manual += 1;
+          else if (result.status === 'choose' || result.status === 'manual') summary.choose += 1;
           else if (result.status === 'error') summary.errors += 1;
           else summary.skipped += 1;
         } catch (e) {
+          if (e.status === 429 || e.body?.error === 'QUOTA') {
+            alert(`Бесплатный лимит на сегодня закончился, готово ${i}, осталось ${list.length - i}.`);
+            break;
+          }
           summary.errors += 1;
           try {
             await upsertFeedback({
@@ -686,34 +927,21 @@
             });
           } catch (_) { /* ignore */ }
         }
-        await sleep(WB_GAP_MS);
+        await sleep(ANALYZE_GAP_MS);
       }
 
       if (typeof recordActivityLogOnly === 'function') {
         recordActivityLogOnly('wb_autoreply_run', '', null, summary.answered, summary);
       }
-      try {
-        await refreshUnansweredCount();
-      } catch (_) { /* ignore count errors after run */ }
-      try {
-        await loadFeedbacksFromDb();
-      } catch (e) {
-        console.warn('autoreply reload', e);
-      }
+      try { await refreshUnansweredCount(); } catch (_) { /* ignore */ }
+      try { await loadFeedbacksFromDb(); } catch (e) { console.warn('autoreply reload', e); }
       if (_testMode) switchTab('pending');
       renderLists();
-      if (_testMode && !_cache.some(isPendingRow)) {
-        console.warn('autoreply pending empty after run', { inbox: Object.keys(_inbox || {}).length, cache: _cache.length });
-      }
       setCountLabel();
       const extra = summary.more ? ' Нажмите ещё раз — есть следующие 100 подходящих.' : '';
       const starsHint = _filterRating ? ` Фильтр: ${_filterRating}★ (просмотрено ${summary.scanned || list.length} с WB).` : '';
-      const mode = _testMode
-        ? ' Тестовый режим: ответы на вкладке «На проверке», в WB не отправляли.'
-        : '';
-      alert(
-        `По фильтру: ${summary.loaded}. Черновиков: ${summary.answered}. Ручной ответ: ${summary.manual}. Ошибок: ${summary.errors}. Пропущено: ${summary.skipped}.${starsHint}${mode}${extra}`
-      );
+      const mode = _testMode ? ' Тестовый режим: ответы на вкладке «На проверке», в WB не отправляли.' : '';
+      alert(`По фильтру: ${summary.loaded}. Черновиков: ${summary.answered}. На выбор: ${summary.choose}. Ошибок: ${summary.errors}. Пропущено: ${summary.skipped}.${starsHint}${mode}${extra}`);
     } catch (e) {
       alert(friendlyError(e));
     } finally {
@@ -721,6 +949,30 @@
       if (btn) btn.disabled = false;
       setProgress('', 0, '');
     }
+  }
+
+  async function refreshUnansweredCount() {
+    const json = await wbGet('api/v1/feedbacks/count-unanswered');
+    const n = json?.data?.countUnanswered ?? json?.countUnanswered ?? json?.data ?? null;
+    _unanswered = Number(n);
+    if (!Number.isFinite(_unanswered)) _unanswered = null;
+    return _unanswered;
+  }
+
+  function setProgress(cur, total, extra) {
+    const el = document.getElementById('arProgress');
+    if (!el) return;
+    const bits = [];
+    if (total) bits.push(`${cur} / ${total}`);
+    if (extra) bits.push(extra);
+    el.textContent = bits.join(' · ') || '';
+  }
+
+  function setCountLabel() {
+    const el = document.getElementById('arUnansweredCount');
+    if (!el) return;
+    if (_unanswered == null) el.textContent = 'Неотвеченных на WB: —';
+    else el.textContent = `Неотвеченных на WB: ${_unanswered}`;
   }
 
   function applyFilters(rows) {
@@ -735,7 +987,17 @@
 
   function reviewPreview(r) {
     const t = [r.text, r.pros && `+ ${r.pros}`, r.cons && `− ${r.cons}`].filter(Boolean).join(' / ');
-    return t ? esc(t) : '<span class="muted">только оценка</span>';
+    return t ? highlightStops(t) : '<span class="muted">только оценка</span>';
+  }
+
+  function photosHtml(r) {
+    const list = r.photoLinks || [];
+    if (!list.length) return '';
+    return `<div class="ar-photos">${list.slice(0, 3).map((p) => {
+      const src = esc(p.miniSize || p.fullSize);
+      const href = esc(p.fullSize || p.miniSize);
+      return `<a href="${href}" target="_blank" rel="noopener"><img src="${src}" alt="" /></a>`;
+    }).join('')}</div>`;
   }
 
   function renderTable(host, rows, kind) {
@@ -744,24 +1006,12 @@
       host.innerHTML = '<p class="muted">Пока пусто.</p>';
       return;
     }
-    const extraHead = kind === 'manual' ? '<th>Причина</th><th></th>' : kind === 'error' ? '<th>Ошибка</th><th></th>' : '<th>Наш ответ</th>';
+    const extraHead = kind === 'error' ? '<th>Ошибка</th><th></th>' : '<th>Наш ответ</th>';
     host.innerHTML = `<div class="table-wrap"><table class="stock-analytics-table ar-table"><thead><tr>
       <th>Дата</th><th>★</th><th>Товар</th><th>Отзыв</th>${extraHead}
     </tr></thead><tbody>${rows.map((r) => {
       const date = esc(String(r.createdDate || r.answeredAt || '').replace('T', ' ').slice(0, 16));
       const name = esc(r.productName || r.nmId || '—');
-      if (kind === 'manual') {
-        const url = wbCardUrl(r.nmId);
-        const reason = esc((r.complaintTypes || []).join(', ') || 'жалоба');
-        return `<tr>
-          <td>${date}</td><td>${stars(r.rating)}</td><td>${name}</td><td>${reviewPreview(r)}</td>
-          <td>${reason}</td>
-          <td class="ar-actions">
-            ${url ? `<a class="btn-secondary" href="${esc(url)}" target="_blank" rel="noopener">Открыть на WB</a>` : ''}
-            <button type="button" class="btn-primary" data-ar-mark="${esc(r.id)}">Отметить как отвеченный</button>
-          </td>
-        </tr>`;
-      }
       if (kind === 'error') {
         return `<tr>
           <td>${date}</td><td>${stars(r.rating)}</td><td>${name}</td><td>${reviewPreview(r)}</td>
@@ -769,9 +1019,10 @@
           <td><button type="button" class="btn-primary" data-ar-retry="${esc(r.id)}">Повторить</button></td>
         </tr>`;
       }
+      const badge = r.status === 'rejected' ? ' <span class="ar-badge">WB отклонил</span>' : '';
       return `<tr>
         <td>${date}</td><td>${stars(r.rating)}</td><td>${name}</td><td>${reviewPreview(r)}</td>
-        <td>${esc(r.reply || '')}</td>
+        <td>${esc(r.reply || '')}${badge}</td>
       </tr>`;
     }).join('')}</tbody></table></div>`;
   }
@@ -790,7 +1041,8 @@
       return `<article class="ar-review-card" data-ar-card="${esc(r.id)}">
         <div class="ar-review-meta">${stars(r.rating)} · ${date}${user ? ` · ${user}` : ''} · ${name}</div>
         <div class="ar-review-label">Отзыв</div>
-        <div class="ar-review-body">${esc(review)}</div>
+        <div class="ar-review-body">${highlightStops(review)}</div>
+        ${photosHtml(r)}
         <div class="ar-review-label">Наш ответ</div>
         <div class="ar-reply-view">${esc(r.reply || '')}</div>
         <textarea class="input ar-textarea ar-reply-edit">${esc(r.reply || '')}</textarea>
@@ -804,23 +1056,109 @@
     }).join('');
   }
 
+  function renderChooseList(host, rows) {
+    if (!host) return;
+    if (!rows.length) {
+      host.innerHTML = '<p class="muted">Нет отзывов, где системе нужна ваша оценка.</p>';
+      return;
+    }
+    host.innerHTML = rows.map((r) => {
+      const date = esc(String(r.createdDate || '').replace('T', ' ').slice(0, 16));
+      const name = esc(r.productName || r.nmId || '—');
+      const review = [r.text, r.pros && `+ ${r.pros}`, r.cons && `− ${r.cons}`].filter(Boolean).join('\n') || 'только оценка';
+      const reasons = (r.reasons || r.complaintTypes || []).map((x) => `<li>${esc(x)}</li>`).join('');
+      const variants = (r.variants || []).map((v, i) => {
+        const ok = v.check ? v.check.ok : true;
+        const rec = Number(r.recommended) === i ? '<span class="ar-badge">рекомендуем</span>' : '';
+        const err = !ok ? `<p class="hint">Не прошло: ${esc((v.check.errors || []).join('; '))}</p>` : '';
+        const disabled = ok ? '' : 'disabled';
+        return `<div class="ar-variant ${ok ? '' : 'is-bad'}">
+          <div class="ar-variant-head"><strong>${esc(STRATEGY_LABEL[v.strategy] || v.strategy)}</strong> ${rec}</div>
+          <pre class="ar-reply-view">${esc(v.reply || '')}</pre>
+          ${err}
+          <button type="button" class="btn-primary" data-ar-pick="${esc(r.id)}" data-ar-pick-i="${i}" ${disabled}>Выбрать</button>
+        </div>`;
+      }).join('');
+      const url = wbCardUrl(r.nmId);
+      return `<article class="ar-review-card ar-choose-card" data-ar-card="${esc(r.id)}">
+        <div class="ar-review-meta">${stars(r.rating)} · ${date} · ${name}${r.userName ? ' · ' + esc(r.userName) : ''}</div>
+        <div class="ar-review-label">Отзыв</div>
+        <div class="ar-review-body">${highlightStops(review)}</div>
+        ${photosHtml(r)}
+        <div class="ar-review-label">Как понял</div>
+        <p>${esc(r.summaryRu || '—')}</p>
+        <div class="ar-review-label">Почему сомневаюсь</div>
+        <ul class="ar-reasons">${reasons || '<li>нужна оценка человека</li>'}</ul>
+        <div class="ar-variants">${variants || '<p class="muted">Вариантов нет. Напишите ответ сами.</p>'}</div>
+        <div class="field">
+          <label>Подсказка</label>
+          <textarea class="input ar-textarea ar-hint" rows="2">${esc(r.hint || '')}</textarea>
+          <button type="button" class="btn-secondary" data-ar-rewrite="${esc(r.id)}">Переписать</button>
+        </div>
+        <div class="ar-actions" style="margin-top:10px;">
+          ${url ? `<a class="btn-secondary" href="${esc(url)}" target="_blank" rel="noopener">Открыть на WB</a>` : ''}
+          <button type="button" class="btn-secondary" data-ar-self="${esc(r.id)}">Написать самому</button>
+          <button type="button" class="btn-secondary" data-ar-mark="${esc(r.id)}">Отметить как отвеченный</button>
+        </div>
+        <textarea class="input ar-textarea ar-self-edit hidden" placeholder="Свой ответ"></textarea>
+        <button type="button" class="btn-primary hidden" data-ar-self-save="${esc(r.id)}">В проверку</button>
+      </article>`;
+    }).join('');
+  }
+
   function renderLists() {
     const pending = _cache.filter(isPendingRow);
     const answered = applyFilters(_cache.filter(isSentRow));
-    const manual = _cache.filter((r) => r.status === 'manual');
+    const choose = _cache.filter(isChooseRow);
     const errors = _cache.filter((r) => r.status === 'error');
     renderPendingList(document.getElementById('arListPending'), pending);
     renderTable(document.getElementById('arListAnswered'), answered, 'answered');
-    renderTable(document.getElementById('arListManual'), manual, 'manual');
+    renderChooseList(document.getElementById('arListManual'), choose);
     renderTable(document.getElementById('arListErrors'), errors, 'error');
     const badgePend = document.getElementById('arBadgePending');
     const badgeMan = document.getElementById('arBadgeManual');
     const badgeErr = document.getElementById('arBadgeError');
     if (badgePend) badgePend.textContent = String(pending.length);
-    if (badgeMan) badgeMan.textContent = String(manual.length);
+    if (badgeMan) badgeMan.textContent = String(choose.length);
     if (badgeErr) badgeErr.textContent = String(errors.length);
     const allBtn = document.getElementById('arConfirmAllBtn');
     if (allBtn) allBtn.textContent = pending.length ? `Подтвердить все (${pending.length})` : 'Подтвердить все';
+  }
+
+  function templatesDiffer() {
+    if (!_storedTemplates) return false;
+    return [5, 4, 3, 1].some((k) => JSON.stringify(_storedTemplates[k] || []) !== JSON.stringify(DEFAULT_TEMPLATES[k]));
+  }
+
+  function fillKnowledgeTable() {
+    const host = document.getElementById('arKnowledgeTable');
+    if (!host) return;
+    host.innerHTML = `<div class="table-wrap"><table class="stock-analytics-table ar-table"><thead><tr>
+      <th>id</th><th>Тема</th><th>Когда</th><th>Говорим</th><th>Не говорим</th><th>Утв.</th><th></th>
+    </tr></thead><tbody>${_knowledge.map((k, i) => `<tr data-k-i="${i}">
+      <td><input class="input" data-k="id" value="${esc(k.id)}" /></td>
+      <td><input class="input" data-k="topic" value="${esc(k.topic)}" /></td>
+      <td><textarea class="input ar-textarea" rows="2" data-k="when">${esc(k.when || '')}</textarea></td>
+      <td><textarea class="input ar-textarea" rows="2" data-k="say">${esc(k.say || '')}</textarea></td>
+      <td><textarea class="input ar-textarea" rows="2" data-k="dont">${esc(k.dont || '')}</textarea></td>
+      <td><input type="checkbox" data-k="approved" ${k.approved ? 'checked' : ''} /></td>
+      <td><button type="button" class="btn-secondary" data-k-del="${i}">Удалить</button></td>
+    </tr>`).join('')}</tbody></table></div>`;
+  }
+
+  function readKnowledgeFromDom() {
+    const rows = [...document.querySelectorAll('#arKnowledgeTable tr[data-k-i]')];
+    return rows.map((tr) => {
+      const get = (name) => tr.querySelector(`[data-k="${name}"]`);
+      return {
+        id: String(get('id')?.value || '').trim(),
+        topic: String(get('topic')?.value || '').trim(),
+        when: String(get('when')?.value || '').trim(),
+        say: String(get('say')?.value || '').trim(),
+        dont: String(get('dont')?.value || '').trim(),
+        approved: !!get('approved')?.checked
+      };
+    }).filter((k) => k.id);
   }
 
   function fillSettingsForm() {
@@ -836,6 +1174,18 @@
         if (el) el.value = text;
       });
     });
+    fillKnowledgeTable();
+    const box = document.getElementById('arOldTemplates');
+    if (box) {
+      if (templatesDiffer()) {
+        box.classList.remove('hidden');
+        box.querySelector('.ar-old-body').textContent = JSON.stringify(_storedTemplates, null, 2);
+      } else {
+        box.classList.add('hidden');
+      }
+    }
+    const pass = document.getElementById('arPassportCount');
+    if (pass) pass.textContent = `Паспортов товаров: ${Object.keys(_passports).length}`;
   }
 
   async function saveSettingsFromForm() {
@@ -858,6 +1208,7 @@
     await saveTemplates(next);
     await saveStopWords(words.length ? words : DEFAULT_STOP_WORDS.slice());
     await saveTestMode(!!document.getElementById('arTestMode')?.checked);
+    await saveKnowledge(readKnowledgeFromDom());
     alert('Настройки автоответа сохранены.');
   }
 
@@ -882,12 +1233,12 @@
   async function savePendingReply(id) {
     const card = cardById(id);
     const text = String(card?.querySelector('.ar-reply-edit')?.value || '').trim();
-    const bad = validateReply(text);
-    if (bad) {
-      alert(bad);
+    const check = await aiValidate(text);
+    if (!check.ok) {
+      alert('Проверка: ' + (check.errors || []).join('; '));
       return null;
     }
-    await upsertFeedback({ id, reply: text, status: 'pending', sentToWb: false, error: '' });
+    await upsertFeedback({ id, reply: text, status: 'pending', sentToWb: false, error: '', editedByHuman: true });
     const row = _cache.find((r) => r.id === id);
     if (row) row.reply = text;
     if (card) {
@@ -901,18 +1252,21 @@
   async function confirmOne(id, { silent } = {}) {
     if (_busy && !silent) return;
     const row = _cache.find((r) => r.id === id);
-    if (!row) return;
+    if (!row || row.status === 'choose' || row.status === 'manual') {
+      if (!silent) throw new Error('Сначала выберите вариант на вкладке «Ручной ответ».');
+      return;
+    }
     const card = cardById(id);
-    let reply = String(card?.querySelector('.ar-reply-edit')?.value || row.reply || '').trim();
-    const bad = validateReply(reply);
-    if (bad) throw new Error(bad);
-    await wbAnswerWithRetry(id, reply);
+    const reply = String(card?.querySelector('.ar-reply-edit')?.value || row.reply || '').trim();
+    const edited = reply !== String(row.reply || '').trim();
+    await sendToWb(id, reply, { editedByHuman: edited || !!row.editedByHuman, chosenStrategy: row.chosenStrategy });
     await upsertFeedback({
       id,
       reply,
       status: 'answered',
       sentToWb: true,
       error: '',
+      editedByHuman: edited || !!row.editedByHuman,
       answeredAt: new Date().toISOString()
     });
     return true;
@@ -926,7 +1280,7 @@
     }
     const list = applyFilters(_cache.filter(isPendingRow));
     if (!list.length) {
-      alert('Нет черновиков для отправки.');
+      alert('Нет черновиков для отправки. «Подтвердить все» не трогает вкладку «Ручной ответ».');
       return;
     }
     if (!window.confirm(`Отправить ${list.length} ответов в Wildberries?`)) return;
@@ -943,21 +1297,13 @@
           ok += 1;
         } catch (e) {
           fail += 1;
-          await upsertFeedback({
-            id: list[i].id,
-            status: 'error',
-            error: friendlyError(e),
-            sentToWb: false
-          });
+          await upsertFeedback({ id: list[i].id, status: 'error', error: friendlyError(e), sentToWb: false });
         }
         await sleep(WB_GAP_MS);
       }
       await loadFeedbacksFromDb();
       renderLists();
-      try {
-        await refreshUnansweredCount();
-        setCountLabel();
-      } catch (_) { /* ignore */ }
+      try { await refreshUnansweredCount(); setCountLabel(); } catch (_) { /* ignore */ }
       alert(`Отправлено в WB: ${ok}. Ошибок: ${fail}.`);
       if (ok && !fail) switchTab('answered');
     } finally {
@@ -986,11 +1332,308 @@
       await loadSettings();
       const fb = normalizeFeedback(row);
       fb.id = id;
-      await processOne(fb, _testMode);
+      await processOne(fb, { force: true });
       await loadFeedbacksFromDb();
       renderLists();
     } catch (e) {
       alert(friendlyError(e));
+    }
+  }
+
+  async function pickVariant(id, index) {
+    const row = _cache.find((r) => r.id === id);
+    const v = row?.variants?.[Number(index)];
+    if (!v || (v.check && !v.check.ok)) return;
+    await upsertFeedback({
+      id,
+      reply: v.reply,
+      status: 'pending',
+      chosenStrategy: v.strategy,
+      editedByHuman: false,
+      sentToWb: false,
+      error: ''
+    });
+    switchTab('pending');
+    renderLists();
+    requestAnimationFrame(() => {
+      const card = cardById(id);
+      card?.classList.add('is-editing');
+      card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
+
+  async function rewriteWithHint(id) {
+    const row = _cache.find((r) => r.id === id);
+    if (!row) return;
+    const hint = String(cardById(id)?.querySelector('.ar-hint')?.value || '').trim();
+    try {
+      setProgress(1, 1, 'переписываю варианты');
+      const fb = normalizeFeedback(row);
+      fb.id = id;
+      await processOne(fb, { force: true, hint });
+      await loadFeedbacksFromDb();
+      renderLists();
+    } catch (e) {
+      alert(friendlyError(e));
+    } finally {
+      setProgress('', 0, '');
+    }
+  }
+
+  async function writeSelf(id) {
+    const card = cardById(id);
+    const ta = card?.querySelector('.ar-self-edit');
+    const btn = card?.querySelector('[data-ar-self-save]');
+    if (!ta) return;
+    ta.classList.remove('hidden');
+    btn?.classList.remove('hidden');
+    ta.focus();
+  }
+
+  async function saveSelf(id) {
+    const card = cardById(id);
+    const text = withSign(String(card?.querySelector('.ar-self-edit')?.value || '').trim());
+    const check = await aiValidate(text);
+    if (!check.ok) {
+      alert('Проверка: ' + (check.errors || []).join('; '));
+      return;
+    }
+    await upsertFeedback({ id, reply: text, status: 'pending', editedByHuman: true, sentToWb: false, error: '' });
+    switchTab('pending');
+    renderLists();
+  }
+
+  async function recheckOldManual() {
+    const list = _cache.filter((r) => r.status === 'manual' && !String(r.reply || '').trim());
+    if (!list.length) {
+      alert('Старых ручных без ответа нет.');
+      return;
+    }
+    if (_busy) return;
+    _busy = true;
+    try {
+      for (let i = 0; i < list.length; i += 1) {
+        setProgress(i + 1, list.length, 'перепроверка старых ручных');
+        const fb = normalizeFeedback(list[i]);
+        fb.id = list[i].id;
+        try {
+          await processOne(fb, { force: true });
+        } catch (e) {
+          if (e.status === 429 || e.body?.error === 'QUOTA') {
+            alert(`Лимит. Перепроверено ${i} из ${list.length}.`);
+            break;
+          }
+          console.warn(e);
+        }
+        await sleep(ANALYZE_GAP_MS);
+      }
+      await loadFeedbacksFromDb();
+      renderLists();
+      switchTab('manual');
+    } finally {
+      _busy = false;
+      setProgress('', 0, '');
+    }
+  }
+
+  async function refreshPassports() {
+    if (!getSecret()) {
+      alert('Сначала укажите пароль автоответа.');
+      return;
+    }
+    let cursor = null;
+    let total = 0;
+    try {
+      for (let page = 0; page < 200; page += 1) {
+        setProgress(page + 1, '', 'паспорта WB');
+        const json = await apiJson('/api/wb-cards', {
+          method: 'POST',
+          body: JSON.stringify({ cursor, limit: 100 })
+        });
+        const cards = json.cards || [];
+        for (const card of cards) {
+          if (!card.nmId) continue;
+          const id = String(card.nmId);
+          const prev = _passports[id] || {};
+          const yo = findProductByNmId(id);
+          const payload = sanitizePayload(Object.assign({}, card, {
+            article1c: prev.article1c || (yo && (yo.article1c || yo.name)) || null,
+            category: card.category || prev.category || (yo && yo.category) || null,
+            design: prev.design || (yo && (yo.design || yo.calc?.productDesign)) || null,
+            override: prev.override || {},
+            conflicts: (card.conflicts || []).concat(prev.override ? [] : [])
+          }));
+          if (payload.careMaxTempC != null && payload.careMaxTempC !== 40 && !(payload.override && payload.override.careMaxTempC != null)) {
+            const msg = `температура в карточке WB ${payload.careMaxTempC}° отличается от правила бренда 40°`;
+            if (!payload.conflicts.includes(msg)) payload.conflicts.push(msg);
+          }
+          _passports[id] = payload;
+          await dbRef().collection(COL_PRODUCTS).doc(id).set(payload, { merge: true });
+          total += 1;
+        }
+        cursor = json.cursor;
+        if (!cards.length || cards.length < 100) break;
+        if (cursor && cursor.total != null && cursor.total < 100) break;
+        await sleep(700);
+      }
+      fillSettingsForm();
+      alert(`Обновлено паспортов: ${total}.`);
+    } catch (e) {
+      alert(friendlyError(e));
+    } finally {
+      setProgress('', 0, '');
+    }
+  }
+
+  async function fetchAnsweredWithText(limit) {
+    const out = [];
+    let skip = 0;
+    while (out.length < limit && skip < 500) {
+      const json = await wbGet('api/v1/feedbacks', { isAnswered: 'true', take: '100', skip: String(skip), order: 'dateDesc' });
+      const rawList = json?.data?.feedbacks || json?.data || json?.feedbacks || [];
+      const chunk = (Array.isArray(rawList) ? rawList : []).map(normalizeFeedback);
+      if (!chunk.length) break;
+      chunk.forEach((fb) => {
+        if (out.length >= limit) return;
+        if (!isBlankReview(fb)) out.push(fb);
+      });
+      if (chunk.length < 100) break;
+      skip += 100;
+      await sleep(400);
+    }
+    return out;
+  }
+
+  function renderArchiveTable(host, rows) {
+    if (!host) return;
+    host.innerHTML = `<div class="table-wrap"><table class="stock-analytics-table ar-table"><thead><tr>
+      <th>★</th><th>Отзыв</th><th>Решение</th><th>Ответ</th><th>Причина</th>
+    </tr></thead><tbody>${rows.map((r) => `<tr>
+      <td>${stars(r.rating)}</td>
+      <td>${reviewPreview(r)}</td>
+      <td>${esc(r.decision || r.status)}</td>
+      <td>${esc((r.variants && r.variants[r.recommended] && r.variants[r.recommended].reply) || r.reply || '')}</td>
+      <td>${esc((r.reasons || []).join('; '))}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+  }
+
+  async function runArchiveCheck() {
+    if (!getSecret()) { alert('Сначала укажите пароль.'); return; }
+    if (_busy) return;
+    _busy = true;
+    try {
+      await loadSettings();
+      const list = await fetchAnsweredWithText(50);
+      const rows = [];
+      for (let i = 0; i < list.length; i += 1) {
+        setProgress(i + 1, list.length, 'проверка на архиве, в WB не отправляем');
+        try {
+          const facts = buildFacts(list[i].nmId);
+          const out = await aiAnalyze({
+            review: Object.assign({}, list[i], { productName: facts.article1c || list[i].productName }),
+            facts,
+            knowledge: _knowledge,
+            examples: pickExamples(list[i]),
+            recentOpenings: recentOpenings(),
+            config: { testMode: true },
+            skip: currentSkip()
+          });
+          noteLimited(out.limited);
+          rows.push(Object.assign({}, list[i], out));
+        } catch (e) {
+          if (e.status === 429 || e.body?.error === 'QUOTA') {
+            alert(`Лимит. Проверено ${i} из ${list.length}.`);
+            break;
+          }
+          rows.push(Object.assign({}, list[i], { decision: 'error', reasons: [friendlyError(e)] }));
+        }
+        await sleep(ANALYZE_GAP_MS);
+      }
+      renderArchiveTable(document.getElementById('arArchiveResult'), rows);
+      switchTab('settings');
+    } catch (e) {
+      alert(friendlyError(e));
+    } finally {
+      _busy = false;
+      setProgress('', 0, '');
+    }
+  }
+
+  async function runCompareModels() {
+    if (!getSecret()) { alert('Сначала укажите пароль.'); return; }
+    if (_busy) return;
+    _busy = true;
+    try {
+      await loadSettings();
+      const models = await apiJson('/api/ai-reply', { method: 'POST', body: JSON.stringify({ action: 'models' }) });
+      const list = await fetchAnsweredWithText(40);
+      const hard = list.filter((x) => x.rating <= 3 || x.cons).slice(0, 10);
+      const good = list.filter((x) => x.rating >= 4 && !x.cons).slice(0, 5);
+      const uz = list.filter((x) => /[oʻgʻʻ'’`]|rahmat|yaxshi|juda|[ўқғҳ]/i.test(combinedReviewText(x))).slice(0, 5);
+      const sample = [...hard, ...good, ...uz].slice(0, 20);
+      const scores = {};
+      (models || []).forEach((m) => { scores[m] = { best: 0, errors: 0, ms: [], name: m }; });
+      const host = document.getElementById('arArchiveResult');
+      if (host) host.innerHTML = '';
+      for (let i = 0; i < sample.length; i += 1) {
+        const fb = sample[i];
+        const facts = buildFacts(fb.nmId);
+        const answers = [];
+        for (const m of models || []) {
+          setProgress(i + 1, sample.length, 'сравнение моделей');
+          const t0 = Date.now();
+          try {
+            const out = await aiAnalyze({
+              review: Object.assign({}, fb, { productName: facts.article1c || fb.productName }),
+              facts,
+              knowledge: _knowledge,
+              examples: [],
+              recentOpenings: [],
+              config: { testMode: true },
+              models: [m]
+            });
+            const best = (out.variants || [])[out.recommended];
+            const ok = best?.check?.ok;
+            if (!ok) scores[m].errors += 1;
+            scores[m].ms.push(Date.now() - t0);
+            answers.push({ m, reply: best?.reply || '', decision: out.decision, ok });
+          } catch (e) {
+            scores[m].errors += 1;
+            scores[m].ms.push(Date.now() - t0);
+            answers.push({ m, reply: friendlyError(e), decision: 'error', ok: false });
+            if (e.status === 429) noteLimited([m]);
+          }
+          await sleep(ANALYZE_GAP_MS);
+        }
+        answers.sort(() => Math.random() - 0.5);
+        const wrap = document.createElement('article');
+        wrap.className = 'ar-review-card';
+        wrap.innerHTML = `<div class="ar-review-meta">${stars(fb.rating)} · ${esc(fb.productName || '')}</div>
+          <div class="ar-review-body">${highlightStops(combinedReviewText(fb))}</div>
+          <div class="ar-variants">${answers.map((a, idx) => `<div class="ar-variant">
+            <pre class="ar-reply-view">${esc(a.reply)}</pre>
+            <p class="hint">${esc(a.decision)}${a.ok ? '' : ' · ошибка проверки'}</p>
+            <button type="button" class="btn-secondary" data-ar-best-m="${esc(a.m)}" data-ar-best-i="${i}">Лучший</button>
+          </div>`).join('')}</div>`;
+        host?.appendChild(wrap);
+      }
+      host?.insertAdjacentHTML('afterbegin', '<p class="sub">Отметьте лучший ответ. Имена моделей скрыты, в конце будет сводка.</p>');
+      host?.addEventListener('click', (e) => {
+        const m = e.target?.getAttribute?.('data-ar-best-m');
+        if (!m || !scores[m]) return;
+        scores[m].best += 1;
+        e.target.disabled = true;
+        e.target.textContent = 'Выбран';
+        const avg = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0);
+        const lines = Object.values(scores).map((s) => `${s.name}: лучших ${s.best}, ошибок ${s.errors}, среднее ${avg(s.ms)} мс`);
+        const box = document.getElementById('arCompareSummary');
+        if (box) box.textContent = lines.join('\n');
+      });
+    } catch (e) {
+      alert(friendlyError(e));
+    } finally {
+      _busy = false;
+      setProgress('', 0, '');
     }
   }
 
@@ -1005,6 +1648,24 @@
     });
     document.getElementById('arRunBtn')?.addEventListener('click', () => void runBatch());
     document.getElementById('arConfirmAllBtn')?.addEventListener('click', () => void confirmAllPending());
+    document.getElementById('arRecheckManualBtn')?.addEventListener('click', () => void recheckOldManual());
+    document.getElementById('arRefreshPassportsBtn')?.addEventListener('click', () => void refreshPassports());
+    document.getElementById('arArchiveBtn')?.addEventListener('click', () => void runArchiveCheck());
+    document.getElementById('arCompareBtn')?.addEventListener('click', () => void runCompareModels());
+    document.getElementById('arAddKnowledgeBtn')?.addEventListener('click', () => {
+      _knowledge = readKnowledgeFromDom().concat([{ id: '', topic: 'other', approved: false, when: '', say: '', dont: '' }]);
+      fillKnowledgeTable();
+    });
+    document.getElementById('arKnowledgeTable')?.addEventListener('click', (e) => {
+      const i = e.target?.getAttribute?.('data-k-del');
+      if (i == null) return;
+      _knowledge = readKnowledgeFromDom().filter((_, idx) => idx !== Number(i));
+      fillKnowledgeTable();
+    });
+    document.getElementById('arReplaceTemplatesBtn')?.addEventListener('click', () => {
+      _templates = JSON.parse(JSON.stringify(DEFAULT_TEMPLATES));
+      fillSettingsForm();
+    });
     document.querySelectorAll('[data-ar-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.getAttribute('data-ar-tab')));
     });
@@ -1028,8 +1689,18 @@
       alert('Пароль автоответа сохранён в этом браузере.');
     });
     document.getElementById('arListManual')?.addEventListener('click', (e) => {
-      const id = e.target?.getAttribute?.('data-ar-mark');
-      if (id) void markAnswered(id);
+      const t = e.target;
+      if (!t?.getAttribute) return;
+      const mark = t.getAttribute('data-ar-mark');
+      const pick = t.getAttribute('data-ar-pick');
+      const rewrite = t.getAttribute('data-ar-rewrite');
+      const self = t.getAttribute('data-ar-self');
+      const selfSave = t.getAttribute('data-ar-self-save');
+      if (mark) void markAnswered(mark);
+      if (pick) void pickVariant(pick, t.getAttribute('data-ar-pick-i'));
+      if (rewrite) void rewriteWithHint(rewrite);
+      if (self) void writeSelf(self);
+      if (selfSave) void saveSelf(selfSave);
     });
     document.getElementById('arListErrors')?.addEventListener('click', (e) => {
       const id = e.target?.getAttribute?.('data-ar-retry');
@@ -1053,10 +1724,7 @@
           .then(async () => {
             await loadFeedbacksFromDb();
             renderLists();
-            try {
-              await refreshUnansweredCount();
-              setCountLabel();
-            } catch (_) { /* ignore */ }
+            try { await refreshUnansweredCount(); setCountLabel(); } catch (_) { /* ignore */ }
           })
           .catch((err) => alert(friendlyError(err)))
           .finally(() => { _busy = false; });
@@ -1100,15 +1768,15 @@
     init,
     onShow,
     matchStopWords,
-    detectLang,
-    validateReply,
     isBlankReview,
     isPendingRow,
     isSentRow,
+    isChooseRow,
     matchesFilters,
     pickTemplate,
     DEFAULT_STOP_WORDS,
-    DEFAULT_TEMPLATES
+    DEFAULT_TEMPLATES,
+    DEFAULT_KNOWLEDGE
   };
 
   if (document.readyState === 'loading') {

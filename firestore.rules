@@ -24,6 +24,15 @@ service cloud.firestore {
     match /wb_feedbacks/{docId} {
       allow read, write: if true;
     }
+    match /autoreply_items/{docId} {
+      allow read, write: if true;
+    }
+    match /autoreply_products/{docId} {
+      allow read, write: if true;
+    }
+    match /autoreply_examples/{docId} {
+      allow read, write: if true;
+    }
 
     // Раздел «Финансы» (отгрузки, выплаты, баланс ЛК, остатки)
     match /finance_payments/{docId} {

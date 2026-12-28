@@ -21,7 +21,8 @@ const WB_BASE = 'https://feedbacks-api.wildberries.ru';
 
 const ALLOWED_GET = new Set([
   'api/v1/feedbacks/count-unanswered',
-  'api/v1/feedbacks'
+  'api/v1/feedbacks',
+  'api/v1/feedback'
 ]);
 const ALLOWED_POST = new Set(['api/v1/feedbacks/answer']);
 
@@ -40,7 +41,7 @@ function isAllowed(method, path) {
 function pickQuery(req) {
   const q = req.query || {};
   const out = new URLSearchParams();
-  ['isAnswered', 'take', 'skip', 'order', 'nmId', 'dateFrom', 'dateTo'].forEach((key) => {
+  ['isAnswered', 'take', 'skip', 'order', 'nmId', 'dateFrom', 'dateTo', 'id'].forEach((key) => {
     if (q[key] == null || q[key] === '') return;
     out.set(key, String(q[key]));
   });
@@ -69,7 +70,7 @@ module.exports = async function handler(req, res) {
   const path = normalizePath(req.query?.path);
   if (!path || path.includes('..') || path.includes('://') || !isAllowed(req.method, path)) {
     sendJson(res, 400, {
-      error: 'Разрешены только GET api/v1/feedbacks/count-unanswered, GET api/v1/feedbacks и POST api/v1/feedbacks/answer.'
+      error: 'Разрешены только GET count-unanswered, GET feedbacks, GET feedback?id= и POST answer.'
     });
     return;
   }
