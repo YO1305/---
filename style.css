@@ -4908,6 +4908,14 @@ body.dark-mode .sc-insight.good  { background: #0f2419; }
 .ar-review-card.is-editing [data-ar-edit] { display: none; }
 .ar-review-card:not(.is-editing) [data-ar-save],
 .ar-review-card:not(.is-editing) [data-ar-cancel] { display: none; }
+.ar-photos { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.ar-photos img { width: 88px; height: 88px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border, #e5e7eb); }
+.ar-reasons { margin: 0 0 12px; padding-left: 18px; }
+.ar-variants { display: grid; gap: 10px; margin: 12px 0; }
+.ar-variant { border: 1px solid var(--border, #e5e7eb); border-radius: 10px; padding: 10px 12px; background: #fafafa; }
+.ar-variant.is-bad { opacity: 0.7; }
+.ar-variant-head { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.ar-stop { background: #fef3c7; padding: 0 2px; }
 @media (max-width: 900px) {
   .ar-tpl-grid { grid-template-columns: 1fr; }
 }

@@ -1,154 +1,166 @@
-/**
- * Vercel: генерация ответа на отзыв через Gemini (ключ только на сервере).
- * POST /api/ai-reply  header x-app-secret  body: rating, userName, productName, category, design, text, pros, cons
- */
+// api/ai-reply.js: action = analyze | validate | models
+const B = require('./_ar-brain');
 const { readBody, setCors, sendJson, checkAppSecret, handleOptions } = require('./_app-secret');
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-
-const SYSTEM_PROMPT = `Ты — сотрудник службы заботы о клиентах бренда домашнего текстиля BAHMAL HOME
-(постельное бельё, полотенца, текстиль для дома). Пишешь ответ на отзыв покупателя
-на Wildberries.
-
-ПРАВИЛА:
-1. Отвечай на том же языке, на котором написан отзыв (русский, узбекский
-   латиница/кириллица, казахский и т.д.).
-2. Обращение строго на «Вы» (с заглавной). Без фамильярности.
-3. Если указано имя покупателя и оно выглядит как настоящее имя, обратись по имени.
-4. Длина 2–4 предложения, до 500 символов. Без эмодзи.
-5. Отреагируй на конкретику из отзыва (что понравилось, как использует, кому
-   подарил), без шаблонных общих фраз.
-6. Подпись в конце, отдельной строкой: «Команда BAHMAL HOME» (на узбекском:
-   «BAHMAL HOME jamoasi»).
-7. ЗАПРЕЩЕНО: упоминать цены, скидки, акции, сроки доставки; обещать компенсации,
-   возвраты, замены; упоминать конкурентов и другие маркетплейсы; давать ссылки
-   и контакты; выдумывать состав ткани, плотность, размеры, способы ухода;
-   рекомендовать другие товары. Состава, ухода и комплектации в данных товара нет — не утверждай их.
-8. Если в отзыве есть ЛЮБАЯ претензия к товару или доставке (брак, швы, нитки,
-   размер, цвет, усадка, линяет, запах, пятна, некомплект, не пришло, возврат,
-   несоответствие описанию), поставь has_complaint = true. reply в этом случае
-   оставь пустым.
-
-ВЕРНИ ТОЛЬКО JSON:
-{
-  "lang": "ru | uz_latn | uz_cyrl | kk | en | other",
-  "sentiment": "positive | neutral | negative",
-  "has_complaint": true/false,
-  "complaint_types": ["брак","размер","цвет","усадка","запах","доставка","некомплект","другое"],
-  "reply": "текст ответа или пустая строка"
-}`;
-
-const RESPONSE_SCHEMA = {
-  type: 'object',
-  properties: {
-    lang: { type: 'string', enum: ['ru', 'uz_latn', 'uz_cyrl', 'kk', 'en', 'other'] },
-    sentiment: { type: 'string', enum: ['positive', 'neutral', 'negative'] },
-    has_complaint: { type: 'boolean' },
-    complaint_types: {
-      type: 'array',
-      items: {
-        type: 'string',
-        enum: ['брак', 'размер', 'цвет', 'усадка', 'запах', 'доставка', 'некомплект', 'другое']
-      }
-    },
-    reply: { type: 'string' }
-  },
-  required: ['lang', 'sentiment', 'has_complaint', 'complaint_types', 'reply']
+// Только бесплатные тарифы. Запись модели: "провайдер:модель". Нет ключа провайдера = он пропускается.
+const list = (v, d) => (v || d).split(',').map((x) => x.trim()).filter(Boolean);
+const STRONG = list(process.env.AI_STRONG, 'openrouter:nvidia/nemotron-3-ultra-550b-a55b:free,groq:openai/gpt-oss-120b,gemini:gemini-3.8-flash');
+const MAIN = list(process.env.AI_MAIN, 'gemini:gemini-3.5-flash-lite,gemini:gemini-3.1-flash-lite');
+const CRITIC = list(process.env.AI_CRITIC, 'gemini:gemini-3.1-flash-lite,gemini:gemini-3.5-flash-lite');
+const PROVIDERS = {
+  gemini: { key: 'GEMINI_API_KEY', vision: true },
+  groq: { key: 'GROQ_API_KEY', url: 'https://api.groq.com/openai/v1/chat/completions', maxTokens: 3000 },
+  openrouter: { key: 'OPENROUTER_API_KEY', url: 'https://openrouter.ai/api/v1/chat/completions', maxTokens: 6000 },
 };
+const split = (id) => { const i = id.indexOf(':'); return [id.slice(0, i), id.slice(i + 1)]; };
+const PHOTO_HOST = /(^|\.)(wbbasket\.ru|wildberries\.ru|wb\.ru|geobasket\.ru)$/i;
 
-function buildUserMessage(body) {
-  return [
-    `Оценка: ${body.rating != null ? body.rating : '—'} из 5`,
-    `Имя покупателя: ${body.userName || '—'}`,
-    `Товар: ${body.productName || '—'} | категория: ${body.category || '—'} | дизайн: ${body.design || '—'}`,
-    `Текст отзыва: ${body.text || '—'}`,
-    `Достоинства: ${body.pros || '—'}`,
-    `Недостатки: ${body.cons || '—'}`
-  ].join('\n');
-}
-
-function parseModelJson(raw) {
-  const s = String(raw || '').trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-  const data = JSON.parse(s);
-  return {
-    lang: String(data.lang || 'other'),
-    sentiment: String(data.sentiment || 'neutral'),
-    has_complaint: !!data.has_complaint,
-    complaint_types: Array.isArray(data.complaint_types) ? data.complaint_types.map(String) : [],
-    reply: String(data.reply || '')
-  };
-}
-
-async function callGemini(apiKey, model, userText) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, {
+async function callGemini(model, { system, parts, schema, thinking }, ms) {
+  const generationConfig = { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: 8192 };
+  if (thinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ role: 'user', parts: [{ text: userText }] }],
-      generationConfig: {
-        temperature: 0.4,
-        maxOutputTokens: 1024,
-        responseMimeType: 'application/json',
-        responseSchema: RESPONSE_SCHEMA
-      }
-    })
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+    signal: AbortSignal.timeout(ms),
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }], generationConfig }),
   });
-  const text = await res.text();
-  let json = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {
-    json = null;
+  if (!r.ok) { const e = new Error(`${model}: HTTP ${r.status} ${(await r.text()).slice(0, 300)}`); e.status = r.status; throw e; }
+  const c = (await r.json()).candidates?.[0];
+  if (c?.finishReason !== 'STOP') throw new Error(`${model}: finishReason ${c?.finishReason}`);
+  return JSON.parse(c.content.parts.filter((p) => p.text && !p.thought).map((p) => p.text).join(''));
+}
+
+async function callOpenAI(p, model, { system, parts, schema }, ms) {
+  const r = await fetch(p.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env[p.key]}` },
+    signal: AbortSignal.timeout(ms),
+    body: JSON.stringify({
+      model, max_tokens: p.maxTokens, response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: `${system}\n\nВерни только JSON строго по схеме:\n${JSON.stringify(schema)}` },
+        { role: 'user', content: parts.map((x) => x.text).filter(Boolean).join('\n') },
+      ],
+    }),
+  });
+  if (!r.ok) { const e = new Error(`${model}: HTTP ${r.status} ${(await r.text()).slice(0, 300)}`); e.status = r.status; throw e; }
+  const c = (await r.json()).choices?.[0];
+  if (c?.finish_reason !== 'stop') throw new Error(`${model}: finish_reason ${c?.finish_reason}`);
+  return JSON.parse(c.message.content.replace(/^```(json)?|```$/g, '').trim());
+}
+
+function fits(v, s) {
+  if (!s) return true;
+  if (s.type === 'object') return !!v && typeof v === 'object' && !Array.isArray(v) && (s.required || []).every((k) => k in v && fits(v[k], s.properties[k]));
+  if (s.type === 'array') return Array.isArray(v) && v.every((x) => fits(x, s.items));
+  if (s.type === 'integer') return Number.isInteger(v);
+  return typeof v === s.type && (!s.enum || s.enum.includes(v));
+}
+
+async function ask(models, opts, deadline, skip = []) {
+  const limited = []; const errors = []; const hasPhoto = opts.parts.some((x) => x.inlineData);
+  for (const id of models) {
+    const [prov, model] = split(id); const p = PROVIDERS[prov];
+    if (!p || !process.env[p.key] || skip.includes(id) || (hasPhoto && !p.vision)) continue;
+    const reserve = STRONG.includes(id) ? 18000 : 0;
+    const ms = () => Math.min(20000, deadline - reserve - Date.now());
+    if (ms() < 3000) continue;
+    try {
+      let data;
+      if (prov !== 'gemini') data = await callOpenAI(p, model, opts, ms());
+      else {
+        try { data = await callGemini(model, opts, ms()); }
+        catch (e) {
+          if (e.status !== 400 || !/thinking/i.test(e.message)) throw e;
+          data = await callGemini(model, { ...opts, thinking: null }, Math.max(1000, ms()));
+        }
+      }
+      if (!fits(data, opts.schema)) throw new Error(`${model}: ответ не по схеме`);
+      return { model: id, data, limited };
+    } catch (e) { errors.push(e.message); if (e.status === 429) limited.push(id); }
   }
-  return { ok: res.ok, status: res.status, json, text };
+  const err = new Error(errors.join(' | ') || 'нет доступной модели');
+  err.quota = limited.length > 0 && limited.length === errors.length;
+  throw err;
+}
+
+async function loadPhotos(links = []) {
+  const out = []; let failed = false;
+  for (const l of links.slice(0, 3)) {
+    try {
+      const u = new URL(l.fullSize || l.miniSize || l);
+      if (u.protocol !== 'https:' || !PHOTO_HOST.test(u.hostname)) throw new Error('host');
+      const r = await fetch(u, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+      const type = (r.headers.get('content-type') || '').split(';')[0];
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!r.ok || !/^image\/(jpeg|png|webp)$/.test(type) || buf.length > 5e6) throw new Error('bad image');
+      out.push({ inlineData: { mimeType: type, data: buf.toString('base64') } });
+    } catch { failed = true; }
+  }
+  return { photos: out, failed };
+}
+
+async function analyze(body) {
+  const { review, facts = {}, knowledge = [], examples, recentOpenings, hint, config, skip = [], models } = body;
+  const deadline = Date.now() + 52000;
+  const cfg = { ...B.DEFAULT_CONFIG, ...config };
+  const { photos, failed } = await loadPhotos(review.photoLinks);
+  const easy = review.rating === 5 && !review.cons && !photos.length;
+  const hard = review.rating <= 3 || !!review.cons || !!hint;
+  const { data: a, model, limited } = await ask(models || [...(hard ? STRONG : []), ...MAIN], {
+    system: B.SYSTEM_PROMPT, schema: B.ANALYSIS_SCHEMA, thinking: easy ? 'low' : 'medium',
+    parts: [{ text: B.buildUserPrompt({ review, facts, knowledge, examples, recentOpenings, hint }) }, ...photos],
+  }, deadline, skip);
+  const variants = (a.variants || []).slice(0, 3).map((v) => {
+    const reply = B.finalize(v.text, a.lang, review.userName);
+    return { strategy: v.strategy, reply, check: B.validateReply(reply, { facts, knowledge, review, maxLen: cfg.maxLen }) };
+  });
+  if (!variants[a.recommended]?.check.ok) { const i = variants.findIndex((v) => v.check.ok); if (i >= 0) a.recommended = i; }
+  const best = variants[a.recommended];
+  let critic = null;
+  if (best?.check.ok && (a.issues.length || review.rating <= 3)) {
+    try {
+      critic = (await ask(CRITIC, { system: B.CRITIC_PROMPT, schema: B.CRITIC_SCHEMA, thinking: 'low',
+        parts: [{ text: JSON.stringify({ review: { rating: review.rating, text: B.reviewText(review) }, facts, knowledge, issues: a.issues, reply: best.reply }) }] }, deadline, skip)).data;
+    } catch (e) { critic = { ok: false, problems: ['контроль недоступен'] }; }
+  }
+  const { decision, reasons } = B.route({ review, analysis: a, variants, critic, facts, knowledge, photoFailed: failed, config: cfg });
+  return { decision, reasons, analysis: a, variants, recommended: a.recommended, model, limited };
 }
 
 module.exports = async function handler(req, res) {
   if (handleOptions(req, res)) return;
   setCors(res);
   if (req.method !== 'POST') {
-    sendJson(res, 405, { error: 'Method not allowed' });
+    sendJson(res, 405, { error: 'POST only' });
     return;
   }
   if (!checkAppSecret(req, res)) return;
-
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    sendJson(res, 503, {
-      error: 'GEMINI_API_KEY не задан на сервере. Добавьте ключ Gemini в Vercel.'
-    });
-    return;
-  }
-
-  const body = readBody(req);
-  const userText = buildUserMessage(body);
-  let lastErr = null;
-
-  for (const model of GEMINI_MODELS) {
-    try {
-      const out = await callGemini(apiKey, model, userText);
-      if (out.status === 429) {
-        sendJson(res, 429, { error: 'Gemini ограничил частоту запросов (429). Подождите и повторите.' });
-        return;
-      }
-      if (out.status === 401 || out.status === 403) {
-        sendJson(res, 502, { error: 'Gemini отклонил ключ. Проверьте GEMINI_API_KEY.' });
-        return;
-      }
-      if (!out.ok) {
-        lastErr = `HTTP ${out.status}: ${String(out.text || '').slice(0, 200)}`;
-        continue;
-      }
-      const raw = out.json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-      const parsed = parseModelJson(raw);
-      sendJson(res, 200, Object.assign({ model }, parsed));
+  try {
+    const b = readBody(req) || {};
+    if (b.action === 'validate') {
+      sendJson(res, 200, B.validateReply(b.text, { strictFacts: false }));
       return;
-    } catch (err) {
-      lastErr = String(err?.message || err);
     }
+    if (b.action !== 'models' && !b.review?.id) {
+      sendJson(res, 400, { error: 'review.id обязателен' });
+      return;
+    }
+    if (b.action === 'models') {
+      sendJson(res, 200, [...new Set([...STRONG, ...MAIN])].filter((id) => process.env[PROVIDERS[split(id)[0]]?.key]));
+      return;
+    }
+    if (b.models && !b.models.every((m) => [...STRONG, ...MAIN].includes(m))) {
+      sendJson(res, 400, { error: 'модель не из списка' });
+      return;
+    }
+    sendJson(res, 200, await analyze(b));
+  } catch (e) {
+    if (e.quota) {
+      sendJson(res, 429, { error: 'QUOTA', message: 'Бесплатный лимит исчерпан' });
+      return;
+    }
+    sendJson(res, 502, { error: String(e.message || e) });
   }
-
-  sendJson(res, 502, { error: 'Не удалось получить ответ Gemini.', detail: lastErr });
 };
+module.exports.config = { maxDuration: 60 };

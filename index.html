@@ -2140,7 +2140,7 @@
         <div class="stack">
           <div class="card">
             <h2>Автоответ на отзывы Wildberries</h2>
-            <p class="sub">В тестовом режиме ответы только генерируются и ждут на вкладке «На проверке». Оценка и даты сверху применяются к прогону, не только к списку. «Подтвердить» отправляет выбранный ответ в WB.</p>
+            <p class="sub">Модель предлагает ответ, код решает: на проверку, сразу в WB или на выбор человека. Тестовый режим по умолчанию: в WB ничего не уходит без «Подтвердить». «Подтвердить все» не трогает вкладку «Ручной ответ».</p>
             <div class="ar-toolbar">
               <strong id="arUnansweredCount">Неотвеченных на WB: —</strong>
               <button type="button" id="arRefreshCountBtn" class="btn-secondary">Обновить счётчик</button>
@@ -2184,8 +2184,11 @@
             <div id="arListAnswered"></div>
           </div>
           <div id="arPaneManual" class="card hidden">
-            <h3>Ручной ответ</h3>
-            <p class="sub">Система не стала отвечать: жалоба по стоп-словам или по оценке Gemini.</p>
+            <div class="ar-pending-head">
+              <h3>Ручной ответ</h3>
+              <button type="button" id="arRecheckManualBtn" class="btn-secondary">Перепроверить старые ручные</button>
+            </div>
+            <p class="sub">Система сомневается. Выберите вариант, поправьте и подтвердите на вкладке «На проверке». Отсюда в WB ничего не уходит.</p>
             <div id="arListManual"></div>
           </div>
           <div id="arPaneErrors" class="card hidden">
@@ -2204,11 +2207,31 @@
             </label>
             <p class="hint">В тестовом режиме ответы копятся во вкладке «На проверке». В WB они уходят только после «Подтвердить» / «Подтвердить все».</p>
             <div class="field">
-              <label for="arStopWords">Стоп-слова (по одному на строку, поиск по вхождению)</label>
+              <label for="arStopWords">Подсветка слов (не влияет на маршрут, только в карточке)</label>
               <textarea id="arStopWords" class="input ar-textarea" rows="8"></textarea>
             </div>
+            <h4>Паспорта товаров</h4>
+            <p class="sub" id="arPassportCount">Паспортов товаров: —</p>
+            <p class="hint">Нужен токен WB категории «Контент» (WB_CONTENT_TOKEN на сервере). Только чтение карточек.</p>
+            <button type="button" id="arRefreshPassportsBtn" class="btn-secondary">Обновить паспорта товаров</button>
+            <h4>База знаний</h4>
+            <p class="sub">Неутверждённая запись не блокирует ответ, но отправляет его человеку. Галочку «Утв.» ставит технолог.</p>
+            <div id="arKnowledgeTable"></div>
+            <button type="button" id="arAddKnowledgeBtn" class="btn-secondary" style="margin-top:8px;">Добавить запись</button>
+            <h4>Проверка</h4>
+            <div class="ar-actions" style="margin:8px 0 16px;">
+              <button type="button" id="arArchiveBtn" class="btn-secondary">Проверка на архиве</button>
+              <button type="button" id="arCompareBtn" class="btn-secondary">Сравнить модели</button>
+            </div>
+            <pre id="arCompareSummary" class="hint"></pre>
+            <div id="arArchiveResult"></div>
             <h4>Шаблоны для отзывов без текста</h4>
-            <p class="sub">По 3 варианта на оценку; выбирается случайно. 1★ и 2★ используют блок «1–2».</p>
+            <p class="sub">По 3 варианта на оценку; выбирается случайно. 1★ и 2★ используют блок «1–2». Просьбы написать в чат в шаблонах нет.</p>
+            <div id="arOldTemplates" class="hidden">
+              <p class="hint">В базе лежат старые шаблоны. Новые — в полях ниже. Можно заменить.</p>
+              <pre class="ar-old-body hint"></pre>
+              <button type="button" id="arReplaceTemplatesBtn" class="btn-secondary">Заменить на новые шаблоны</button>
+            </div>
             <div class="ar-tpl-grid">
               <div>
                 <label>5★ вариант 1</label>
@@ -2330,6 +2353,6 @@
   <script src="script.js?v=2026-12-08-ozon-nakladnye"></script>
   <script src="finances.js?v=2026-06-16o"></script>
   <script src="scaleup-yo.js?v=2026-10-22-stock-xlsx"></script>
-  <script src="wb-autoreply.js?v=2026-11-24-autoreply5"></script>
+  <script src="wb-autoreply.js?v=2026-12-28-autoreply-v2"></script>
 </body>
 </html>
