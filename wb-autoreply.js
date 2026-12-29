@@ -145,6 +145,22 @@
     return r && (r.status === 'choose' || r.status === 'manual');
   }
 
+  function complaintReason(fb) {
+    const v = fb && (fb.supplierFeedbackValuation ?? fb.supplier_feedback_valuation);
+    if (v == null || v === '' || v === false) return 0;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /** Жалоба продавца на отзыв / снят с публикации — не отвечаем. */
+  function isComplainedOrUnpublished(fb) {
+    if (!fb) return false;
+    if (complaintReason(fb) > 0) return true;
+    const st = String(fb.wbState || fb.state || '').toLowerCase();
+    if (st && /archive|hidden|delete|unpublish|снят|скрыт|удален/.test(st)) return true;
+    return false;
+  }
+
   function hasDraft(stored) {
     if (!stored) return false;
     return stored.status === 'pending' || stored.status === 'choose' || stored.status === 'answered' || isPendingRow(stored);
@@ -267,7 +283,12 @@
       photoLinks: photoList(raw),
       matchingSize: String(raw.matchingSize || raw.sizeMatch || ''),
       color: String(details.color || raw.color || ''),
-      orderStatus: String(raw.orderStatus || raw.status || '')
+      orderStatus: String(raw.orderStatus || raw.status || ''),
+      wbState: String(raw.state || ''),
+      supplierFeedbackValuation: Number(raw.supplierFeedbackValuation || 0) || 0,
+      isAbleSupplierFeedbackValuation: raw.isAbleSupplierFeedbackValuation,
+      parentFeedbackId: String(raw.parentFeedbackId || ''),
+      childFeedbackId: String(raw.childFeedbackId || '')
     };
   }
 
@@ -774,6 +795,11 @@
 
   async function processOne(fb, extra = {}) {
     const stored = await getStored(fb.id);
+    if (isComplainedOrUnpublished(fb) || isComplainedOrUnpublished(stored)) {
+      const row = Object.assign({}, stored || {}, { id: fb.id, status: 'skipped', error: 'жалоба / снят с публикации', sentToWb: false });
+      await upsertFeedback(row);
+      return { status: 'skipped', reason: 'жалоба / снят с публикации' };
+    }
     if (fb.answered || (stored && (stored.status === 'answered' || isSentRow(stored)))) {
       return { status: 'skipped', reason: 'уже отвечен' };
     }
@@ -910,6 +936,10 @@
 
   async function sendToWb(id, text, meta = {}) {
     const live = await fetchFeedbackById(id);
+    if (live && isComplainedOrUnpublished(live)) {
+      await upsertFeedback({ id, status: 'skipped', error: 'жалоба / снят с публикации', sentToWb: false });
+      return { skipped: true, reason: 'unpublished' };
+    }
     if (live && (live.answered || live.answerText)) {
       await upsertFeedback({ id, status: 'answered', sentToWb: true, reply: live.answerText || text, error: '' });
       return { skipped: true };
@@ -983,6 +1013,7 @@
       if (!chunk.length) break;
       chunk.forEach((fb) => {
         if (out.length >= MAX_BATCH) return;
+        if (isComplainedOrUnpublished(fb)) return;
         if (matchesFilters(fb, _filterRating, _filterDateFrom, _filterDateTo)) out.push(fb);
       });
       setProgress(out.length, MAX_BATCH, `Загружаю отзывы… (${scanned} с WB)`);
@@ -1087,6 +1118,19 @@
       const toProcess = [];
       for (const fb of list) {
         const stored = await getStored(fb.id);
+        if (isComplainedOrUnpublished(fb) || isComplainedOrUnpublished(stored)) {
+          summary.skipped += 1;
+          try {
+            await upsertFeedback({
+              id: fb.id,
+              status: 'skipped',
+              error: 'жалоба / снят с публикации',
+              supplierFeedbackValuation: fb.supplierFeedbackValuation || stored?.supplierFeedbackValuation || 0,
+              sentToWb: false
+            });
+          } catch (_) { /* ignore */ }
+          continue;
+        }
         if (fb.answered || (stored && (stored.status === 'answered' || isSentRow(stored)))) {
           summary.skipped += 1;
           continue;
@@ -1486,7 +1530,8 @@
     const card = cardById(id);
     const reply = String(card?.querySelector('.ar-reply-edit')?.value || row.reply || '').trim();
     const edited = reply !== String(row.reply || '').trim();
-    await sendToWb(id, reply, { editedByHuman: edited || !!row.editedByHuman, chosenStrategy: row.chosenStrategy });
+    const sent = await sendToWb(id, reply, { editedByHuman: edited || !!row.editedByHuman, chosenStrategy: row.chosenStrategy });
+    if (sent && sent.reason === 'unpublished') return sent;
     await upsertFeedback({
       id,
       reply,
@@ -1505,7 +1550,7 @@
       alert('Сначала укажите пароль автоответа во вкладке «Настройки» раздела.');
       return;
     }
-    const list = applyFilters(_cache.filter(isPendingRow));
+    const list = applyFilters(_cache.filter((r) => isPendingRow(r) && !isComplainedOrUnpublished(r)));
     if (!list.length) {
       alert('Нет черновиков для отправки. «Подтвердить все» не трогает вкладку «Ручной ответ».');
       return;
@@ -1580,13 +1625,7 @@
       sentToWb: false,
       error: ''
     });
-    switchTab('pending');
     renderLists();
-    requestAnimationFrame(() => {
-      const card = cardById(id);
-      card?.classList.add('is-editing');
-      card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
   }
 
   async function rewriteWithHint(id) {
@@ -1643,7 +1682,6 @@
       return;
     }
     await upsertFeedback({ id, reply: text, status: 'pending', editedByHuman: true, sentToWb: false, error: '' });
-    switchTab('pending');
     renderLists();
   }
 
@@ -2034,6 +2072,7 @@
     isPendingRow,
     isSentRow,
     isChooseRow,
+    isComplainedOrUnpublished,
     matchesFilters,
     pickTemplate,
     DEFAULT_STOP_WORDS,
