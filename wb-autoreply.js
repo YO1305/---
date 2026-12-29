@@ -587,18 +587,29 @@
     return row ? Object.assign({ id: row.id || id }, row) : null;
   }
 
+  function findCacheRow(id) {
+    const sid = String(id || '');
+    return _cache.find((r) => String(r.id) === sid) || null;
+  }
+
+  function applyCachePayload(payload) {
+    const sid = String(payload.id || '');
+    const ix = _cache.findIndex((r) => String(r.id) === sid);
+    if (ix >= 0) _cache[ix] = Object.assign({}, _cache[ix], payload);
+    else _cache.push(payload);
+  }
+
   async function upsertFeedback(doc) {
     const id = String(doc.id || '').trim();
     if (!id) return;
-    if (!dbRef()) throw new Error('Firestore недоступен.');
     const key = safeFbKey(id);
-    const prev = (_inbox && _inbox[key]) || {};
+    const prev = (_inbox && _inbox[key]) || findCacheRow(id) || {};
     const payload = sanitizePayload(slimRow(Object.assign({ id, _kind: 'wb_feedback' }, prev, doc)));
-    if (!_inbox) {
-      try { await loadInboxMap(); } catch { _inbox = {}; }
-    }
+    if (!_inbox) _inbox = {};
     _inbox[key] = payload;
+    applyCachePayload(payload);
     writeLocalInbox();
+    if (!dbRef()) return payload;
     try {
       await dbRef().collection(COL_ITEMS).doc(key).set(payload, { merge: true });
     } catch (e) {
@@ -611,9 +622,7 @@
         await settingsDoc(DOC_INBOX).set(patch, { merge: true });
       }
     }
-    const ix = _cache.findIndex((r) => String(r.id) === String(id));
-    if (ix >= 0) _cache[ix] = Object.assign({}, _cache[ix], payload);
-    else _cache.push(payload);
+    return payload;
   }
 
   function rowsFromInbox() {
@@ -975,7 +984,7 @@
     await wbAnswerWithRetry(id, text);
     if (meta.editedByHuman || meta.chosenStrategy) {
       try {
-        const row = _cache.find((r) => r.id === id) || {};
+        const row = findCacheRow(id) || {};
         await dbRef().collection(COL_EXAMPLES).add(sanitizePayload({
           topic: (row.issues && row.issues[0] && row.issues[0].topic) || 'other',
           lang: row.lang || 'ru',
@@ -1552,7 +1561,7 @@
       return null;
     }
     await upsertFeedback({ id, reply: text, status: 'pending', sentToWb: false, error: '', editedByHuman: true });
-    const row = _cache.find((r) => r.id === id);
+    const row = findCacheRow(id);
     if (row) row.reply = text;
     if (card) {
       const view = card.querySelector('.ar-reply-view');
@@ -1563,7 +1572,7 @@
   }
 
   async function confirmOne(id, { silent } = {}) {
-    const row = _cache.find((r) => r.id === id);
+    const row = findCacheRow(id);
     if (!row || row.status === 'choose' || row.status === 'manual') {
       if (!silent) throw new Error('Сначала выберите вариант на вкладке «Ручной ответ».');
       return;
@@ -1639,7 +1648,7 @@
   }
 
   async function retryOne(id) {
-    const row = _cache.find((r) => r.id === id);
+    const row = findCacheRow(id);
     if (!row) return;
     try {
       await loadSettings();
@@ -1653,30 +1662,51 @@
     }
   }
 
-  async function pickVariant(id, index) {
-    const row = _cache.find((r) => r.id === id);
-    const v = row?.variants?.[Number(index)];
-    if (!v || (v.check && !v.check.ok)) return;
-    await upsertFeedback({
-      id,
-      reply: v.reply,
-      status: 'pending',
-      chosenStrategy: v.strategy,
-      editedByHuman: false,
-      sentToWb: false,
-      error: ''
-    });
-    cardById(id)?.remove();
-    const badgeMan = document.getElementById('arBadgeManual');
-    if (badgeMan) {
-      const n = _cache.filter(isChooseRow).length;
-      badgeMan.textContent = String(n);
-    }
+  function releaseRenderHold() {
+    if (!_holdRender) return;
+    _holdRender = false;
     scheduleRenderLists();
   }
 
+  async function pickVariant(id, index, btn) {
+    releaseRenderHold();
+    const row = findCacheRow(id);
+    let v = row?.variants?.[Number(index)];
+    if ((!v || !String(v.reply || '').trim()) && btn?.closest) {
+      const box = btn.closest('.ar-variant');
+      const text = String(box?.querySelector('.ar-reply-view')?.textContent || '').trim();
+      if (text) v = { reply: text, strategy: v?.strategy || '', check: { ok: true } };
+    }
+    if (!v || !String(v.reply || '').trim()) return;
+    if (v.check && v.check.ok === false) return;
+    if (row) {
+      row.reply = v.reply;
+      row.status = 'pending';
+      row.chosenStrategy = v.strategy || '';
+      row.editedByHuman = false;
+      row.sentToWb = false;
+      row.error = '';
+    }
+    cardById(id)?.remove();
+    renderLists();
+    switchTab(_tab || 'manual');
+    try {
+      await upsertFeedback({
+        id,
+        reply: v.reply,
+        status: 'pending',
+        chosenStrategy: v.strategy || '',
+        editedByHuman: false,
+        sentToWb: false,
+        error: ''
+      });
+    } catch (e) {
+      alert(friendlyError(e));
+    }
+  }
+
   async function rewriteWithHint(id) {
-    const row = _cache.find((r) => r.id === id);
+    const row = findCacheRow(id);
     if (!row) return;
     const hint = String(cardById(id)?.querySelector('.ar-hint')?.value || '').trim();
     try {
@@ -1694,7 +1724,7 @@
   }
 
   async function rewriteDeep(id) {
-    const row = _cache.find((r) => r.id === id);
+    const row = findCacheRow(id);
     if (!row) return;
     const hint = String(cardById(id)?.querySelector('.ar-hint')?.value || '').trim();
     try {
@@ -1728,8 +1758,22 @@
       alert('Проверка: ' + (check.errors || []).join('; '));
       return;
     }
-    await upsertFeedback({ id, reply: text, status: 'pending', editedByHuman: true, sentToWb: false, error: '' });
+    const row = findCacheRow(id);
+    if (row) {
+      row.reply = text;
+      row.status = 'pending';
+      row.editedByHuman = true;
+      row.sentToWb = false;
+      row.error = '';
+    }
+    cardById(id)?.remove();
     renderLists();
+    switchTab(_tab || 'manual');
+    try {
+      await upsertFeedback({ id, reply: text, status: 'pending', editedByHuman: true, sentToWb: false, error: '' });
+    } catch (e) {
+      alert(friendlyError(e));
+    }
   }
 
   async function recheckOldManual() {
@@ -2036,13 +2080,16 @@
     ['arListManual', 'arListPending'].forEach((id) => {
       const el = document.getElementById(id);
       if (!el) return;
-      el.addEventListener('pointerdown', () => { _holdRender = true; });
-      el.addEventListener('pointerup', () => { _holdRender = false; scheduleRenderLists(); });
-      el.addEventListener('pointercancel', () => { _holdRender = false; });
+      el.addEventListener('pointerdown', (ev) => {
+        if (ev.target?.closest?.('button, a, textarea, input, select')) return;
+        _holdRender = true;
+      });
     });
+    document.addEventListener('pointerup', releaseRenderHold);
+    document.addEventListener('pointercancel', releaseRenderHold);
     document.getElementById('arListManual')?.addEventListener('click', (e) => {
-      const t = e.target;
-      if (!t?.getAttribute) return;
+      const t = e.target?.closest?.('[data-ar-mark], [data-ar-pick], [data-ar-rewrite], [data-ar-deep], [data-ar-self], [data-ar-self-save]');
+      if (!t) return;
       const mark = t.getAttribute('data-ar-mark');
       const pick = t.getAttribute('data-ar-pick');
       const rewrite = t.getAttribute('data-ar-rewrite');
@@ -2050,7 +2097,7 @@
       const self = t.getAttribute('data-ar-self');
       const selfSave = t.getAttribute('data-ar-self-save');
       if (mark) void markAnswered(mark);
-      if (pick) void pickVariant(pick, t.getAttribute('data-ar-pick-i'));
+      if (pick) void pickVariant(pick, t.getAttribute('data-ar-pick-i'), t);
       if (rewrite) void rewriteWithHint(rewrite);
       if (deep) void rewriteDeep(deep);
       if (self) void writeSelf(self);
@@ -2129,6 +2176,13 @@
     DEFAULT_TEMPLATES,
     DEFAULT_KNOWLEDGE
   };
+  if (typeof location !== 'undefined' && /localhost|127\.0\.0\.1/.test(location.hostname || '')) {
+    window.WbAutoreply._test = {
+      seed(rows) { _cache = Array.isArray(rows) ? rows.slice() : []; renderLists(); },
+      cache() { return _cache; },
+      pickVariant
+    };
+  }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
