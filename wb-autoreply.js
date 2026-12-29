@@ -86,6 +86,9 @@
   let _skipUntil = {};
   let _limitedStreak = {};
   let _runSkip = [];
+  let _stopPressed = false;
+  let _wbSendQueue = [];
+  let _wbSending = false;
 
   function esc(s) {
     return String(s ?? '')
@@ -554,7 +557,13 @@
       await dbRef().collection(COL_ITEMS).doc(key).set(payload, { merge: true });
     } catch (e) {
       console.warn('autoreply item write', e);
-      await settingsDoc(DOC_INBOX).set({ items: _inbox }, { merge: true });
+      const patch = {};
+      patch['items.' + key] = payload;
+      try {
+        await settingsDoc(DOC_INBOX).update(patch);
+      } catch (e2) {
+        await settingsDoc(DOC_INBOX).set(patch, { merge: true });
+      }
     }
     const ix = _cache.findIndex((r) => String(r.id) === String(id));
     if (ix >= 0) _cache[ix] = Object.assign({}, _cache[ix], payload);
@@ -648,11 +657,84 @@
     });
   }
 
+  async function call(body) {
+    try {
+      return await apiJson('/api/ai-reply', { method: 'POST', body: JSON.stringify(body) });
+    } catch (e) {
+      if (e.status === 429 || e.body?.error === 'QUOTA') {
+        const err = new Error(e.body?.message || e.message || 'QUOTA');
+        err.code = 'QUOTA';
+        err.status = 429;
+        err.body = e.body;
+        throw err;
+      }
+      throw e;
+    }
+  }
+
   async function aiAnalyze(payload) {
-    return apiJson('/api/ai-reply', {
-      method: 'POST',
-      body: JSON.stringify(Object.assign({ action: 'analyze' }, payload))
+    return call(Object.assign({ action: 'analyze' }, payload));
+  }
+
+  async function runQueue(reviews, { call: callFn, factsOf, shared, onDone, onError, onStop, isStopped = () => false,
+    workers = 4, perMinute = 10, windowMs = 60000 }) {
+    const isEasy = (r) => r.rating >= 4 && !(r.cons || '').trim() && !r.photoLinks?.length && String(r.text || '').length < 600;
+    const easy = reviews.filter(isEasy);
+    const jobs = reviews.filter((r) => !isEasy(r)).map((r) => [r]);
+    const packs = [];
+    for (let i = 0; i < easy.length; i += 5) packs.push(easy.slice(i, i + 5));
+    jobs.unshift(...packs);
+    const starts = []; const limits = {}; const until = {}; let stop = false; let active = 0;
+
+    async function slot() {
+      for (;;) {
+        const now = Date.now();
+        while (starts.length && now - starts[0] >= windowMs) starts.shift();
+        if (starts.length < perMinute) { starts.push(now); return; }
+        await sleep(windowMs - (now - starts[0]) + 5);
+      }
+    }
+    const skip = () => Object.keys(until).filter((m) => until[m] > Date.now());
+    const note = (limited = []) => (limited || []).forEach((m) => {
+      limits[m] = (limits[m] || 0) + 1;
+      until[m] = limits[m] >= 3 ? Infinity : Date.now() + windowMs;
     });
+
+    async function worker() {
+      for (;;) {
+        if (stop || isStopped()) return;
+        const job = jobs.shift();
+        if (!job) { if (!active) return; await sleep(windowMs / 300); continue; }
+        active += 1;
+        try {
+          await slot();
+          if (stop || isStopped()) { jobs.unshift(job); return; }
+          if (job.length > 1) {
+            const out = await callFn({ action: 'batch', items: job.map((review) => ({ review, facts: factsOf(review) })), ...shared, skip: skip() });
+            note(out.limited);
+            console.log('autoreply batch', { model: out.model, ms: out.ms, n: job.length });
+            for (const r of job) {
+              const res = (out.results || []).find((x) => x.id === r.id);
+              if (!res || res.redo) jobs.push([r]);
+              else await onDone(r, res);
+            }
+          } else {
+            const out = await callFn({ action: 'analyze', review: job[0], facts: factsOf(job[0]), ...shared, skip: skip() });
+            note(out.limited);
+            console.log('autoreply ai', { id: job[0].id, model: out.model, ms: out.ms });
+            await onDone(job[0], out);
+          }
+        } catch (e) {
+          if (e.code === 'QUOTA') {
+            jobs.push(job); limits.all = (limits.all || 0) + 1;
+            if (limits.all > workers) { stop = true; onStop?.('Бесплатный лимит на сегодня закончился'); }
+            else await sleep(windowMs);
+          } else if (job.length > 1) job.forEach((r) => jobs.push([r]));
+          else onError(job[0], e);
+        } finally { active -= 1; }
+      }
+    }
+    await Promise.all(Array.from({ length: workers }, worker));
   }
 
   async function aiValidate(text) {
@@ -761,9 +843,11 @@
       examples: pickExamples(fb),
       recentOpenings: recentOpenings(),
       hint: extra.hint || '',
+      deep: !!extra.deep,
       config: { testMode: _testMode },
       skip: currentSkip()
     });
+    console.log('autoreply ai', { id: fb.id, model: out.model, ms: out.ms });
     noteLimited(out.limited);
     const extraFields = fieldsFromOut(out);
     const best = (out.variants || [])[out.recommended] || (out.variants || [])[0];
@@ -780,7 +864,6 @@
     }
 
     const reply = best?.reply || '';
-    if (out.decision === 'auto') await sendToWb(fb.id, reply, { editedByHuman: false, chosenStrategy: best?.strategy, analysis: out.analysis, fb });
     const row = Object.assign({}, base, extraFields, {
       status: out.decision === 'auto' ? 'answered' : 'pending',
       reply,
@@ -790,7 +873,39 @@
       error: ''
     });
     await upsertFeedback(row);
+    if (out.decision === 'auto' && reply) enqueueWbSend(fb.id, reply, { editedByHuman: false, chosenStrategy: best?.strategy });
     return row;
+  }
+
+  function enqueueWbSend(id, text, meta) {
+    _wbSendQueue.push({ id, text, meta: meta || {} });
+    void drainWbSendQueue();
+  }
+
+  async function drainWbSendQueue() {
+    if (_wbSending) return;
+    _wbSending = true;
+    while (_wbSendQueue.length) {
+      const job = _wbSendQueue.shift();
+      try {
+        await sendToWb(job.id, job.text, job.meta);
+        await upsertFeedback({
+          id: job.id,
+          reply: job.text,
+          status: 'answered',
+          sentToWb: true,
+          error: '',
+          answeredAt: new Date().toISOString()
+        });
+      } catch (e) {
+        console.warn('autoreply wb send', e);
+        try {
+          await upsertFeedback({ id: job.id, status: 'error', error: friendlyError(e), sentToWb: false });
+        } catch (_) { /* ignore */ }
+      }
+      await sleep(WB_GAP_MS);
+    }
+    _wbSending = false;
   }
 
   async function sendToWb(id, text, meta = {}) {
@@ -848,11 +963,13 @@
 
   async function fetchUnansweredForRun() {
     readFiltersFromDom();
+    const t0 = Date.now();
     const out = [];
     let skip = 0;
     const take = 100;
     const maxScan = 1000;
     let scanned = 0;
+    setProgress('', '', 'Загружаю отзывы…');
     while (out.length < MAX_BATCH && skip < maxScan) {
       const query = { isAnswered: 'false', take: String(take), skip: String(skip), order: 'dateAsc' };
       const fromUnix = dateToUnix(_filterDateFrom, false);
@@ -868,11 +985,79 @@
         if (out.length >= MAX_BATCH) return;
         if (matchesFilters(fb, _filterRating, _filterDateFrom, _filterDateTo)) out.push(fb);
       });
+      setProgress(out.length, MAX_BATCH, `Загружаю отзывы… (${scanned} с WB)`);
+      if (out.length >= MAX_BATCH) break;
       if (chunk.length < take) break;
       skip += take;
       await sleep(400);
     }
-    return { list: out, scanned };
+    console.log('autoreply fetch unanswered', { matching: out.length, scanned, ms: Date.now() - t0 });
+    return { list: out, scanned, ms: Date.now() - t0 };
+  }
+
+  function reviewPayload(fb, facts) {
+    return {
+      id: fb.id,
+      rating: fb.rating,
+      text: fb.text,
+      pros: fb.pros,
+      cons: fb.cons,
+      bables: fb.bables || [],
+      photoLinks: fb.photoLinks || [],
+      matchingSize: fb.matchingSize,
+      color: fb.color,
+      orderStatus: fb.orderStatus,
+      userName: fb.userName,
+      productName: (facts && facts.article1c) || fb.productName
+    };
+  }
+
+  function baseFromFb(fb) {
+    return {
+      id: fb.id,
+      nmId: fb.nmId,
+      productName: fb.productName,
+      rating: fb.rating,
+      text: fb.text,
+      pros: fb.pros,
+      cons: fb.cons,
+      userName: fb.userName,
+      createdDate: fb.createdDate || new Date().toISOString(),
+      bables: fb.bables || [],
+      photoLinks: fb.photoLinks || [],
+      matchingSize: fb.matchingSize || '',
+      color: fb.color || '',
+      orderStatus: fb.orderStatus || ''
+    };
+  }
+
+  async function saveFromModel(fb, out) {
+    const extraFields = fieldsFromOut(out);
+    const best = (out.variants || [])[out.recommended] || (out.variants || [])[0];
+    if (out.decision === 'choose') {
+      const row = Object.assign({}, baseFromFb(fb), extraFields, {
+        status: 'choose', reply: '', error: '', sentToWb: false
+      });
+      await upsertFeedback(row);
+      return row;
+    }
+    const reply = best?.reply || '';
+    const row = Object.assign({}, baseFromFb(fb), extraFields, {
+      status: out.decision === 'auto' ? 'answered' : 'pending',
+      reply,
+      chosenStrategy: best?.strategy || '',
+      sentToWb: out.decision === 'auto',
+      answeredAt: out.decision === 'auto' ? new Date().toISOString() : '',
+      error: ''
+    });
+    await upsertFeedback(row);
+    if (out.decision === 'auto' && reply) enqueueWbSend(fb.id, reply, { editedByHuman: false, chosenStrategy: best?.strategy });
+    return row;
+  }
+
+  function setRunProgress(summary, total) {
+    const done = summary.answered + summary.choose + summary.errors;
+    setProgress('', '', `Готово ${done} из ${total}, на выбор ${summary.choose}, ошибок ${summary.errors}`);
   }
 
   async function runBatch() {
@@ -882,9 +1067,12 @@
       return;
     }
     _busy = true;
+    _stopPressed = false;
     _runSkip = [];
     const btn = document.getElementById('arRunBtn');
+    const stopBtn = document.getElementById('arStopBtn');
     if (btn) btn.disabled = true;
+    if (stopBtn) stopBtn.disabled = false;
     const summary = { loaded: 0, answered: 0, choose: 0, errors: 0, skipped: 0, more: false, testMode: _testMode };
     try {
       await loadSettings();
@@ -896,58 +1084,96 @@
       summary.scanned = fetched.scanned;
       if (list.length >= MAX_BATCH) summary.more = true;
 
-      for (let i = 0; i < list.length; i += 1) {
-        setProgress(i + 1, list.length, _testMode ? 'тестовый режим — в WB не отправляем' : 'обработка');
-        try {
-          const result = await processOne(list[i]);
-          if (result.status === 'answered' || result.status === 'pending') summary.answered += 1;
-          else if (result.status === 'choose' || result.status === 'manual') summary.choose += 1;
-          else if (result.status === 'error') summary.errors += 1;
-          else summary.skipped += 1;
-        } catch (e) {
-          if (e.status === 429 || e.body?.error === 'QUOTA') {
-            alert(`Бесплатный лимит на сегодня закончился, готово ${i}, осталось ${list.length - i}.`);
-            break;
+      const toProcess = [];
+      for (const fb of list) {
+        const stored = await getStored(fb.id);
+        if (fb.answered || (stored && (stored.status === 'answered' || isSentRow(stored)))) {
+          summary.skipped += 1;
+          continue;
+        }
+        if (stored && hasDraft(stored) && stored.status !== 'error' && stored.status !== 'manual') {
+          summary.skipped += 1;
+          continue;
+        }
+        if (isBlankReview(fb)) {
+          try {
+            const result = await processOne(fb);
+            if (result.status === 'answered' || result.status === 'pending') summary.answered += 1;
+            else if (result.status === 'error') summary.errors += 1;
+            else summary.skipped += 1;
+            renderLists();
+          } catch (e) {
+            summary.errors += 1;
           }
+          continue;
+        }
+        toProcess.push(fb);
+      }
+      setRunProgress(summary, list.length);
+      if (_testMode) switchTab('pending');
+
+      const cfg = { testMode: _testMode };
+      await runQueue(toProcess, {
+        call: async (body) => {
+          if (body.review) body.review = reviewPayload(body.review, body.facts);
+          if (body.items) {
+            body.items = body.items.map((it) => ({
+              review: reviewPayload(it.review, it.facts),
+              facts: it.facts
+            }));
+          }
+          body.config = cfg;
+          return call(body);
+        },
+        factsOf: (r) => buildFacts(r.nmId),
+        shared: {
+          knowledge: _knowledge,
+          examples: pickExamples(toProcess[0] || {}),
+          recentOpenings: recentOpenings(),
+          config: cfg
+        },
+        onDone: async (fb, out) => {
+          console.log('autoreply done', { id: fb.id, model: out.model, ms: out.ms, decision: out.decision });
+          const row = await saveFromModel(fb, out);
+          if (row.status === 'answered' || row.status === 'pending') summary.answered += 1;
+          else if (row.status === 'choose') summary.choose += 1;
+          setRunProgress(summary, list.length);
+          renderLists();
+        },
+        onError: async (fb, e) => {
           summary.errors += 1;
           try {
-            await upsertFeedback({
-              id: list[i].id,
-              nmId: list[i].nmId,
-              productName: list[i].productName,
-              rating: list[i].rating,
-              text: list[i].text,
-              pros: list[i].pros,
-              cons: list[i].cons,
-              userName: list[i].userName,
-              createdDate: list[i].createdDate,
-              status: 'error',
-              error: friendlyError(e),
-              source: 'ai'
-            });
+            await upsertFeedback(Object.assign({}, baseFromFb(fb), {
+              status: 'error', error: friendlyError(e), source: 'ai'
+            }));
           } catch (_) { /* ignore */ }
-        }
-        await sleep(ANALYZE_GAP_MS);
-      }
+          setRunProgress(summary, list.length);
+          renderLists();
+        },
+        onStop: (msg) => {
+          setProgress('', '', msg || 'Остановлено');
+          alert(msg || 'Прогон остановлен.');
+        },
+        isStopped: () => _stopPressed
+      });
 
       if (typeof recordActivityLogOnly === 'function') {
         recordActivityLogOnly('wb_autoreply_run', '', null, summary.answered, summary);
       }
       try { await refreshUnansweredCount(); } catch (_) { /* ignore */ }
-      try { await loadFeedbacksFromDb(); } catch (e) { console.warn('autoreply reload', e); }
-      if (_testMode) switchTab('pending');
-      renderLists();
       setCountLabel();
       const extra = summary.more ? ' Нажмите ещё раз — есть следующие 100 подходящих.' : '';
-      const starsHint = _filterRating ? ` Фильтр: ${_filterRating}★ (просмотрено ${summary.scanned || list.length} с WB).` : '';
+      const starsHint = _filterRating ? ` Фильтр: ${_filterRating}★ (просмотрено ${summary.scanned || list.length} с WB, загрузка ${fetched.ms} мс).` : ` Загрузка списка ${fetched.ms} мс.`;
       const mode = _testMode ? ' Тестовый режим: ответы на вкладке «На проверке», в WB не отправляли.' : '';
-      alert(`По фильтру: ${summary.loaded}. Черновиков: ${summary.answered}. На выбор: ${summary.choose}. Ошибок: ${summary.errors}. Пропущено: ${summary.skipped}.${starsHint}${mode}${extra}`);
+      const stopped = _stopPressed ? ' Остановлено.' : '';
+      alert(`По фильтру: ${summary.loaded}. Черновиков: ${summary.answered}. На выбор: ${summary.choose}. Ошибок: ${summary.errors}. Пропущено: ${summary.skipped}.${starsHint}${mode}${stopped}${extra}`);
     } catch (e) {
       alert(friendlyError(e));
     } finally {
       _busy = false;
+      _stopPressed = false;
       if (btn) btn.disabled = false;
-      setProgress('', 0, '');
+      if (stopBtn) stopBtn.disabled = true;
     }
   }
 
@@ -1094,6 +1320,7 @@
           <label>Подсказка</label>
           <textarea class="input ar-textarea ar-hint" rows="2">${esc(r.hint || '')}</textarea>
           <button type="button" class="btn-secondary" data-ar-rewrite="${esc(r.id)}">Переписать</button>
+          <button type="button" class="btn-secondary" data-ar-deep="${esc(r.id)}">Сильная модель</button>
         </div>
         <div class="ar-actions" style="margin-top:10px;">
           ${url ? `<a class="btn-secondary" href="${esc(url)}" target="_blank" rel="noopener">Открыть на WB</a>` : ''}
@@ -1370,8 +1597,25 @@
       setProgress(1, 1, 'переписываю варианты');
       const fb = normalizeFeedback(row);
       fb.id = id;
-      await processOne(fb, { force: true, hint });
+      await processOne(fb, { force: true, hint, deep: true });
       await loadFeedbacksFromDb();
+      renderLists();
+    } catch (e) {
+      alert(friendlyError(e));
+    } finally {
+      setProgress('', 0, '');
+    }
+  }
+
+  async function rewriteDeep(id) {
+    const row = _cache.find((r) => r.id === id);
+    if (!row) return;
+    const hint = String(cardById(id)?.querySelector('.ar-hint')?.value || '').trim();
+    try {
+      setProgress('', '', 'сильная модель…');
+      const fb = normalizeFeedback(row);
+      fb.id = id;
+      await processOne(fb, { force: true, hint, deep: true });
       renderLists();
     } catch (e) {
       alert(friendlyError(e));
@@ -1411,23 +1655,35 @@
     }
     if (_busy) return;
     _busy = true;
+    _stopPressed = false;
+    let done = 0;
     try {
-      for (let i = 0; i < list.length; i += 1) {
-        setProgress(i + 1, list.length, 'перепроверка старых ручных');
-        const fb = normalizeFeedback(list[i]);
-        fb.id = list[i].id;
-        try {
-          await processOne(fb, { force: true });
-        } catch (e) {
-          if (e.status === 429 || e.body?.error === 'QUOTA') {
-            alert(`Лимит. Перепроверено ${i} из ${list.length}.`);
-            break;
+      const fbs = list.map((r) => { const fb = normalizeFeedback(r); fb.id = r.id; return fb; });
+      await runQueue(fbs, {
+        call: async (body) => {
+          if (body.review) body.review = reviewPayload(body.review, body.facts);
+          if (body.items) {
+            body.items = body.items.map((it) => ({ review: reviewPayload(it.review, it.facts), facts: it.facts }));
           }
+          body.config = { testMode: _testMode };
+          return call(body);
+        },
+        factsOf: (r) => buildFacts(r.nmId),
+        shared: { knowledge: _knowledge, examples: pickExamples(fbs[0] || {}), recentOpenings: recentOpenings(), config: { testMode: _testMode } },
+        onDone: async (fb, out) => {
+          await saveFromModel(fb, out);
+          done += 1;
+          setProgress('', '', `Готово ${done} из ${fbs.length}, перепроверка`);
+          renderLists();
+        },
+        onError: async (fb, e) => {
+          done += 1;
           console.warn(e);
-        }
-        await sleep(ANALYZE_GAP_MS);
-      }
-      await loadFeedbacksFromDb();
+          setProgress('', '', `Готово ${done} из ${fbs.length}, перепроверка`);
+        },
+        onStop: (msg) => alert(msg || 'Остановлено'),
+        isStopped: () => _stopPressed
+      });
       renderLists();
       switchTab('manual');
     } finally {
@@ -1647,6 +1903,10 @@
       }
     });
     document.getElementById('arRunBtn')?.addEventListener('click', () => void runBatch());
+    document.getElementById('arStopBtn')?.addEventListener('click', () => {
+      _stopPressed = true;
+      setProgress('', '', 'Останавливаю новые вызовы…');
+    });
     document.getElementById('arConfirmAllBtn')?.addEventListener('click', () => void confirmAllPending());
     document.getElementById('arRecheckManualBtn')?.addEventListener('click', () => void recheckOldManual());
     document.getElementById('arRefreshPassportsBtn')?.addEventListener('click', () => void refreshPassports());
@@ -1694,11 +1954,13 @@
       const mark = t.getAttribute('data-ar-mark');
       const pick = t.getAttribute('data-ar-pick');
       const rewrite = t.getAttribute('data-ar-rewrite');
+      const deep = t.getAttribute('data-ar-deep');
       const self = t.getAttribute('data-ar-self');
       const selfSave = t.getAttribute('data-ar-self-save');
       if (mark) void markAnswered(mark);
       if (pick) void pickVariant(pick, t.getAttribute('data-ar-pick-i'));
       if (rewrite) void rewriteWithHint(rewrite);
+      if (deep) void rewriteDeep(deep);
       if (self) void writeSelf(self);
       if (selfSave) void saveSelf(selfSave);
     });
