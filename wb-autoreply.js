@@ -89,6 +89,9 @@
   let _stopPressed = false;
   let _wbSendQueue = [];
   let _wbSending = false;
+  let _renderTimer = 0;
+  let _holdRender = false;
+  let _localSaveTimer = 0;
 
   function esc(s) {
     return String(s ?? '')
@@ -392,10 +395,32 @@
     }
   }
 
+  function slimRow(row) {
+    if (!row || typeof row !== 'object') return row;
+    const out = {};
+    Object.keys(row).forEach((k) => {
+      if (k === 'aiReply') return;
+      out[k] = row[k];
+    });
+    if (Array.isArray(out.variants)) {
+      out.variants = out.variants.map((v) => ({
+        strategy: v.strategy,
+        reply: v.reply,
+        check: v.check ? { ok: !!v.check.ok, errors: v.check.errors || [] } : v.check
+      }));
+    }
+    return out;
+  }
+
   function writeLocalInbox() {
-    try {
-      localStorage.setItem('yo_ar_inbox', JSON.stringify(_inbox || {}));
-    } catch (_) { /* quota */ }
+    if (_localSaveTimer) clearTimeout(_localSaveTimer);
+    _localSaveTimer = setTimeout(() => {
+      try {
+        const slim = {};
+        Object.keys(_inbox || {}).forEach((k) => { slim[k] = slimRow(_inbox[k]); });
+        localStorage.setItem('yo_ar_inbox', JSON.stringify(slim));
+      } catch (_) { /* quota */ }
+    }, 400);
   }
 
   async function migrateInboxIfNeeded() {
@@ -568,7 +593,7 @@
     if (!dbRef()) throw new Error('Firestore недоступен.');
     const key = safeFbKey(id);
     const prev = (_inbox && _inbox[key]) || {};
-    const payload = sanitizePayload(Object.assign({ id, _kind: 'wb_feedback' }, prev, doc));
+    const payload = sanitizePayload(slimRow(Object.assign({ id, _kind: 'wb_feedback' }, prev, doc)));
     if (!_inbox) {
       try { await loadInboxMap(); } catch { _inbox = {}; }
     }
@@ -709,10 +734,11 @@
 
     async function slot() {
       for (;;) {
+        if (stop || isStopped()) return;
         const now = Date.now();
         while (starts.length && now - starts[0] >= windowMs) starts.shift();
         if (starts.length < perMinute) { starts.push(now); return; }
-        await sleep(windowMs - (now - starts[0]) + 5);
+        await sleep(Math.min(200, windowMs - (now - starts[0]) + 5));
       }
     }
     const skip = () => Object.keys(until).filter((m) => until[m] > Date.now());
@@ -753,6 +779,7 @@
           } else if (job.length > 1) job.forEach((r) => jobs.push([r]));
           else onError(job[0], e);
         } finally { active -= 1; }
+        await sleep(0);
       }
     }
     await Promise.all(Array.from({ length: workers }, worker));
@@ -786,7 +813,6 @@
       summaryRu: a.summary_ru || '',
       confidence: a.confidence,
       model: out.model || '',
-      aiReply: out,
       lang: a.lang || '',
       sentiment: a.sentiment || '',
       source: 'ai'
@@ -1145,7 +1171,7 @@
             if (result.status === 'answered' || result.status === 'pending') summary.answered += 1;
             else if (result.status === 'error') summary.errors += 1;
             else summary.skipped += 1;
-            renderLists();
+            scheduleRenderLists();
           } catch (e) {
             summary.errors += 1;
           }
@@ -1154,7 +1180,6 @@
         toProcess.push(fb);
       }
       setRunProgress(summary, list.length);
-      if (_testMode) switchTab('pending');
 
       const cfg = { testMode: _testMode };
       await runQueue(toProcess, {
@@ -1182,7 +1207,7 @@
           if (row.status === 'answered' || row.status === 'pending') summary.answered += 1;
           else if (row.status === 'choose') summary.choose += 1;
           setRunProgress(summary, list.length);
-          renderLists();
+          scheduleRenderLists();
         },
         onError: async (fb, e) => {
           summary.errors += 1;
@@ -1192,7 +1217,7 @@
             }));
           } catch (_) { /* ignore */ }
           setRunProgress(summary, list.length);
-          renderLists();
+          scheduleRenderLists();
         },
         onStop: (msg) => {
           setProgress('', '', msg || 'Остановлено');
@@ -1377,6 +1402,23 @@
     }).join('');
   }
 
+  function scheduleRenderLists() {
+    if (_holdRender) {
+      if (_renderTimer) clearTimeout(_renderTimer);
+      _renderTimer = setTimeout(scheduleRenderLists, 250);
+      return;
+    }
+    if (_renderTimer) return;
+    _renderTimer = setTimeout(() => {
+      _renderTimer = 0;
+      if (_holdRender) {
+        scheduleRenderLists();
+        return;
+      }
+      renderLists();
+    }, 280);
+  }
+
   function renderLists() {
     const pending = _cache.filter(isPendingRow);
     const answered = applyFilters(_cache.filter(isSentRow));
@@ -1521,7 +1563,6 @@
   }
 
   async function confirmOne(id, { silent } = {}) {
-    if (_busy && !silent) return;
     const row = _cache.find((r) => r.id === id);
     if (!row || row.status === 'choose' || row.status === 'manual') {
       if (!silent) throw new Error('Сначала выберите вариант на вкладке «Ручной ответ».');
@@ -1625,7 +1666,13 @@
       sentToWb: false,
       error: ''
     });
-    renderLists();
+    cardById(id)?.remove();
+    const badgeMan = document.getElementById('arBadgeManual');
+    if (badgeMan) {
+      const n = _cache.filter(isChooseRow).length;
+      badgeMan.textContent = String(n);
+    }
+    scheduleRenderLists();
   }
 
   async function rewriteWithHint(id) {
@@ -1986,6 +2033,13 @@
       if (a) a.value = getSecret();
       alert('Пароль автоответа сохранён в этом браузере.');
     });
+    ['arListManual', 'arListPending'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('pointerdown', () => { _holdRender = true; });
+      el.addEventListener('pointerup', () => { _holdRender = false; scheduleRenderLists(); });
+      el.addEventListener('pointercancel', () => { _holdRender = false; });
+    });
     document.getElementById('arListManual')?.addEventListener('click', (e) => {
       const t = e.target;
       if (!t?.getAttribute) return;
@@ -2017,17 +2071,13 @@
       if (cancelId) cardById(cancelId)?.classList.remove('is-editing');
       if (saveId) void savePendingReply(saveId);
       if (confirmId) {
-        if (_busy) return;
         if (!window.confirm('Отправить этот ответ в Wildberries?')) return;
-        _busy = true;
-        void confirmOne(confirmId)
+        void confirmOne(confirmId, { silent: true })
           .then(async () => {
-            await loadFeedbacksFromDb();
             renderLists();
             try { await refreshUnansweredCount(); setCountLabel(); } catch (_) { /* ignore */ }
           })
-          .catch((err) => alert(friendlyError(err)))
-          .finally(() => { _busy = false; });
+          .catch((err) => alert(friendlyError(err)));
       }
     });
   }
