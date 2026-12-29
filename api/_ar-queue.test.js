@@ -29,4 +29,25 @@ assert.equal(jobs[1].length, 1);
 assert.equal(jobs[2][0].rating, 1);
 
 console.log('ok  queue packing / isEasy');
+
+function complaintReason(fb) {
+  const v = fb && (fb.supplierFeedbackValuation ?? fb.supplier_feedback_valuation);
+  if (v == null || v === '' || v === false) return 0;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+function isComplainedOrUnpublished(fb) {
+  if (!fb) return false;
+  if (complaintReason(fb) > 0) return true;
+  const st = String(fb.wbState || fb.state || '').toLowerCase();
+  if (st && /archive|hidden|delete|unpublish|снят|скрыт|удален/.test(st)) return true;
+  return false;
+}
+assert.equal(isComplainedOrUnpublished({ supplierFeedbackValuation: 0 }), false);
+assert.equal(isComplainedOrUnpublished({ supplierFeedbackValuation: 1 }), true);
+assert.equal(isComplainedOrUnpublished({ supplierFeedbackValuation: '6' }), true);
+assert.equal(isComplainedOrUnpublished({ wbState: 'hidden' }), true);
+assert.equal(isComplainedOrUnpublished({ rating: 5, text: 'ок' }), false);
+console.log('ok  skip complained / unpublished');
+
 console.log('\nall passed');
